@@ -2,13 +2,18 @@ import { Palette } from "../palette.slint";
 import { Button, ListView, ScrollView } from "std-widgets.slint";
 
 export struct ChapterData {
+    id: string,
     title: string,
+    votes: int,
+    voted: bool,
+    voting_available: bool,
 }
 
 export struct StoryDetailsData {
     id: string,
     title: string,
     author: string,
+    author_username: string,
     cover: image,
     description: string,
 }
@@ -18,9 +23,12 @@ export component StoryDetailsView inherits Rectangle {
 
     in property <StoryDetailsData> story;
     in-out property <[ChapterData]> chapters: [];
+    in property <bool> is-logged-in: false;
 
     callback chapter-clicked(int);
+    callback chapter-vote-requested(int);
     callback back-clicked();
+    callback author-clicked(string);
 
     HorizontalLayout {
         padding: 18px;
@@ -49,11 +57,7 @@ export component StoryDetailsView inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            Text {
-                text: "por " + root.story.author;
-                color: Palette.text-color;
-                font-size: 14px;
-            }
+            Button { text: "por " + root.story.author; enabled: root.story.author_username != ""; clicked => { root.author-clicked(root.story.author_username); } }
 
             ScrollView {
                 vertical-stretch: 1;
@@ -84,23 +88,29 @@ export component StoryDetailsView inherits Rectangle {
                     border-width: 1px;
                     border-color: #eeeeee;
                     border-radius: 6px;
-                    background: touch.has-hover ? Palette.card-color : Palette.bg-color;
+                    background: Palette.card-color;
 
-                    touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.chapter-clicked(index); }
-                    }
-
-                    Text {
-                        x: 12px;
-                        y: 0px;
-                        width: parent.width - 24px;
-                        height: parent.height;
-                        text: "Capítulo " + (index + 1) + " - " + chapter.title;
-                        color: Palette.text-color;
-                        font-size: 14px;
-                        vertical-alignment: center;
-                        overflow: elide;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Capítulo " + (index + 1) + " - " + chapter.title;
+                            color: Palette.text-color;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Button {
+                            text: "Leer";
+                            clicked => { root.chapter-clicked(index); }
+                        }
+                        Button {
+                            text: (chapter.voted ? "Quitar voto · " : "Votar · ") + chapter.votes;
+                            enabled: root.is-logged-in && chapter.voting_available;
+                            clicked => { root.chapter-vote-requested(index); }
+                        }
                     }
                 }
             }

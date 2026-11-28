@@ -22,6 +22,11 @@ fn actualizar_capitulo_en_ui(app: &AppWindow, state: &AppState) {
 
     if let Some(chapter) = state.opened_chapters.get(state.current_chapter_index) {
         app.set_reader_chapter_index(state.current_chapter_index as i32);
+        app.set_reader_chapter_id(chapter.id.clone().into());
+        app.set_reader_comments(slint::ModelRc::default());
+        app.set_reader_comments_error("".into());
+        app.set_reader_comments_loading(false);
+        app.set_reader_show_comments(false);
         app.set_reader_chapter_title(chapter.title.clone().into());
         let is_dark_mode = app.get_is_dark_mode();
         let reader_prefs = lector_web::cargar_preferencias_lector(is_dark_mode);
@@ -33,30 +38,44 @@ fn actualizar_capitulo_en_ui(app: &AppWindow, state: &AppState) {
             is_dark_mode,
             reader_prefs,
         );
-        app.set_is_reading(false);
+        app.set_is_reading(true);
         app.set_is_loading(false);
     }
 }
 
 async fn construir_items_biblioteca(historias: &[api::LibraryStory]) -> Vec<LibraryStoryItem> {
-    let downloaded_ids: std::collections::HashSet<String> = tokio::task::spawn_blocking(|| {
+    let (downloaded_ids, progress): (std::collections::HashSet<String>, std::collections::HashMap<String, db::BibliotecaProgreso>) = tokio::task::spawn_blocking(|| {
         let Ok(conn) = db::inicializar_db() else {
-            return std::collections::HashSet::new();
+            return (std::collections::HashSet::new(), std::collections::HashMap::new());
         };
         let Ok(locales) = db::cargar_historias_descargadas(&conn) else {
-            return std::collections::HashSet::new();
+            return (std::collections::HashSet::new(), db::cargar_progreso_biblioteca(&conn).unwrap_or_default());
         };
-        locales
+        let downloaded = locales
             .into_iter()
             .filter(|s| db::historia_descargada(&conn, &s.id).unwrap_or(false))
             .map(|s| s.id)
-            .collect()
+            .collect();
+        (downloaded, db::cargar_progreso_biblioteca(&conn).unwrap_or_default())
     })
     .await
     .unwrap_or_default();
 
     let mut ui_items = Vec::with_capacity(historias.len());
     for story in historias {
+        let saved = progress.get(&story.id).cloned().unwrap_or_default();
+        let downloaded = api::epub_descargado(&story.id) || downloaded_ids.contains(&story.id);
+        let progress_state = match saved.chapter_index {
+            None => 0,
+            Some(index) if downloaded && saved.local_chapters > 0 && index + 1 >= saved.local_chapters => 2,
+            Some(_) => 1,
+        };
+        let progress_chapter = saved.chapter_index.map(|index| {
+            match saved.chapter_title.as_deref().filter(|title| !title.trim().is_empty()) {
+                Some(title) => format!("Capítulo {} guardado · {}", index + 1, title),
+                None => format!("Capítulo {} guardado", index + 1),
+            }
+        }).unwrap_or_default();
         let cover = api::descargar_imagen_cache(&story.cover_url, &format!("cover_{}", story.id))
             .await
             .and_then(|path| slint::Image::load_from_path(&path).ok())
@@ -66,17 +85,190 @@ async fn construir_items_biblioteca(historias: &[api::LibraryStory]) -> Vec<Libr
             id: story.id.clone().into(),
             title: story.title.clone().into(),
             author: story.author.clone().into(),
+            author_username: story.author_username.clone().into(),
             cover,
-            is_downloaded: api::epub_descargado(&story.id) || downloaded_ids.contains(&story.id),
+            is_downloaded: downloaded,
+            progress_chapter: progress_chapter.into(),
+            progress_state,
+            last_read_order: saved.last_read_order.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
         });
     }
     ui_items
+}
+
+fn filtrar_ordenar_biblioteca(items: &[LibraryStoryItem], query: &str, sort_mode: i32, filter_mode: i32) -> Vec<LibraryStoryItem> {
+    let query = query.trim().to_lowercase();
+    let mut result: Vec<_> = items.iter().filter(|item| {
+        let matches_query = query.is_empty()
+            || item.title.to_string().to_lowercase().contains(&query)
+            || item.author.to_string().to_lowercase().contains(&query);
+        let matches_filter = match filter_mode {
+            1 => item.progress_state == 1,
+            2 => item.progress_state == 2,
+            3 => item.progress_state == 0,
+            _ => true,
+        };
+        matches_query && matches_filter
+    }).cloned().collect();
+    match sort_mode {
+        1 => result.sort_by_key(|item| item.title.to_string().to_lowercase()),
+        2 => result.sort_by_key(|item| item.author.to_string().to_lowercase()),
+        _ => result.sort_by(|a, b| b.last_read_order.cmp(&a.last_read_order)),
+    }
+    result
+}
+
+async fn cargar_perfil_publico_en_ui(
+    app_weak: slint::Weak<AppWindow>,
+    wp: Arc<WattpadClient>,
+    username: String,
+) {
+    if let Some(app) = app_weak.upgrade() {
+        app.set_is_loading(true);
+        app.set_show_user_profile(true);
+        app.set_show_details(false);
+        app.set_error_message("".into());
+    }
+    match api::obtener_perfil_publico(&wp, &username).await {
+        Ok(public_profile) => {
+            let profile = public_profile.profile;
+            let avatar = api::descargar_imagen_cache(
+                &profile.avatar_url,
+                &format!("user_avatar_{}", profile.username),
+            )
+            .await
+            .and_then(|p| slint::Image::load_from_path(&p).ok())
+            .unwrap_or_default();
+            let background = api::descargar_imagen_cache(
+                &profile.background_url,
+                &format!("user_background_{}", profile.username),
+            )
+            .await
+            .and_then(|p| slint::Image::load_from_path(&p).ok())
+            .unwrap_or_default();
+            let mut stories = Vec::with_capacity(public_profile.stories.len());
+            for story in public_profile.stories {
+                let cover = api::descargar_imagen_cache(
+                    &story.cover_url,
+                    &format!("user_story_{}", story.id),
+                )
+                .await
+                .and_then(|p| slint::Image::load_from_path(&p).ok())
+                .unwrap_or_default();
+                stories.push(ProfileStoryItem {
+                    id: story.id.into(),
+                    title: story.title.into(),
+                    author: story.author.into(),
+                    author_username: story.author_username.into(),
+                    cover,
+                    collection_name: "".into(),
+                });
+            }
+            let mut reading_lists = Vec::with_capacity(public_profile.lists.len());
+            for list in public_profile.lists {
+                let mut list_stories = Vec::with_capacity(list.stories.len());
+                for story in list.stories {
+                    let cover = api::descargar_imagen_cache(
+                        &story.cover_url,
+                        &format!("user_list_story_{}", story.id),
+                    )
+                    .await
+                    .and_then(|p| slint::Image::load_from_path(&p).ok())
+                    .unwrap_or_default();
+                    list_stories.push(ProfileStoryItem {
+                        id: story.id.into(),
+                        title: story.title.into(),
+                        author: story.author.into(),
+                        author_username: story.author_username.into(),
+                        cover,
+                        collection_name: list.name.clone().into(),
+                    });
+                }
+                reading_lists.push(ProfileReadingListItem {
+                    name: list.name.into(),
+                    stories: slint::ModelRc::new(slint::VecModel::from(list_stories)),
+                });
+            }
+            let mut followers = Vec::with_capacity(public_profile.followers.len());
+            for user in public_profile.followers {
+                let avatar = api::descargar_imagen_cache(
+                    &user.avatar_url,
+                    &format!("user_avatar_{}", user.username),
+                )
+                .await
+                .and_then(|p| slint::Image::load_from_path(&p).ok())
+                .unwrap_or_default();
+                followers.push(ProfileUserItem {
+                    username: user.username.into(),
+                    full_name: user.full_name.into(),
+                    avatar,
+                });
+            }
+            let mut following = Vec::with_capacity(public_profile.following.len());
+            for user in public_profile.following {
+                let avatar = api::descargar_imagen_cache(
+                    &user.avatar_url,
+                    &format!("user_avatar_{}", user.username),
+                )
+                .await
+                .and_then(|p| slint::Image::load_from_path(&p).ok())
+                .unwrap_or_default();
+                following.push(ProfileUserItem {
+                    username: user.username.into(),
+                    full_name: user.full_name.into(),
+                    avatar,
+                });
+            }
+            if let Some(app) = app_weak.upgrade() {
+                app.set_viewed_profile_username(profile.username.into());
+                app.set_viewed_profile_full_name(profile.full_name.into());
+                app.set_viewed_profile_description(profile.description.into());
+                app.set_viewed_profile_avatar(avatar);
+                app.set_viewed_profile_background(background);
+                app.set_viewed_profile_stories_count(
+                    profile.stories_published.min(i32::MAX as u64) as i32,
+                );
+                app.set_viewed_profile_followers_count(
+                    profile.followers.min(i32::MAX as u64) as i32
+                );
+                app.set_viewed_profile_following_count(
+                    profile.following.min(i32::MAX as u64) as i32
+                );
+                app.set_viewed_profile_stories(slint::ModelRc::new(slint::VecModel::from(stories)));
+                app.set_viewed_profile_followers(slint::ModelRc::new(slint::VecModel::from(
+                    followers,
+                )));
+                app.set_viewed_profile_following(slint::ModelRc::new(slint::VecModel::from(
+                    following,
+                )));
+                app.set_viewed_profile_lists(slint::ModelRc::new(slint::VecModel::from(
+                    reading_lists,
+                )));
+                app.set_is_loading(false);
+            }
+        }
+        Err(error) => {
+            if let Some(app) = app_weak.upgrade() {
+                app.set_error_message(error.into());
+                app.set_is_loading(false);
+            }
+        }
+    }
+}
+
+fn iniciar_carga_perfil_publico(
+    app: slint::Weak<AppWindow>,
+    wp: Arc<WattpadClient>,
+    username: String,
+) {
+    slint::spawn_local(Compat::new(cargar_perfil_publico_en_ui(app, wp, username))).unwrap();
 }
 
 fn cargar_datos_usuario(
     app_weak: slint::Weak<AppWindow>,
     state_arc: Arc<Mutex<AppState>>,
     wp_client: Arc<WattpadClient>,
+    library_items: Arc<Mutex<Vec<LibraryStoryItem>>>,
 ) {
     if let Some(app) = app_weak.upgrade() {
         app.set_is_loading(true);
@@ -141,6 +333,7 @@ fn cargar_datos_usuario(
                             id: s.id,
                             title: s.title,
                             author: s.author,
+                            author_username: String::new(),
                             cover_url: s.cover_url,
                         })
                         .collect()
@@ -151,11 +344,13 @@ fn cargar_datos_usuario(
         };
 
         let ui_items = construir_items_biblioteca(&historias).await;
+        if let Ok(mut stored) = library_items.lock() { *stored = ui_items.clone(); }
         if let Ok(mut state) = state_arc.lock() {
             state.library_stories = historias;
         }
         if let Some(app) = app_weak.upgrade() {
-            app.set_library_stories(slint::ModelRc::new(slint::VecModel::from(ui_items)));
+            let initial_items = filtrar_ordenar_biblioteca(&ui_items, "", 0, 0);
+            app.set_library_stories(slint::ModelRc::new(slint::VecModel::from(initial_items)));
             app.set_is_loading(false);
         }
     }))
@@ -307,16 +502,23 @@ fn cargar_detalles_en_ui(
                             id: epub.story.id,
                             title: epub.story.title,
                             author: epub.story.author,
+                            author_username: String::new(),
                             cover_url: epub.story.cover_url,
                             description: String::new(),
                             chapters: epub
                                 .chapters
                                 .into_iter()
                                 .enumerate()
-                                .map(|(index, chapter)| api::Chapter {
-                                    id: chapter.id,
-                                    title: chapter.title,
-                                    index,
+                                .map(|(index, chapter)| {
+                                    let voting_available = chapter.id.parse::<u64>().is_ok();
+                                    api::Chapter {
+                                        id: chapter.id,
+                                        title: chapter.title,
+                                        index,
+                                        votes: 0,
+                                        voted: false,
+                                        voting_available,
+                                    }
                                 })
                                 .collect(),
                         }),
@@ -342,7 +544,11 @@ fn cargar_detalles_en_ui(
                     .map(|chapter| {
                         let _chapter_identity = (&chapter.id, chapter.index);
                         ChapterData {
+                                id: chapter.id.clone().into(),
                             title: chapter.title.clone().into(),
+                                votes: chapter.votes.min(i32::MAX as u64) as i32,
+                                voted: chapter.voted,
+                                voting_available: chapter.voting_available,
                         }
                     })
                     .collect::<Vec<_>>();
@@ -351,6 +557,7 @@ fn cargar_detalles_en_ui(
                         id: details.id.into(),
                         title: details.title.into(),
                         author: details.author.into(),
+                        author_username: details.author_username.into(),
                         cover,
                         description: details.description.into(),
                     });
@@ -405,6 +612,7 @@ fn main() -> Result<(), slint::PlatformError> {
         tokio::runtime::Runtime::new().expect("No se pudo inicializar el runtime de Tokio");
     let _tokio_guard = tokio_rt.enter();
     let app_state = Arc::new(Mutex::new(AppState::new()));
+    let library_items = Arc::new(Mutex::new(Vec::<LibraryStoryItem>::new()));
 
     // Sincronizar estado inicial con la UI
     {
@@ -424,11 +632,84 @@ fn main() -> Result<(), slint::PlatformError> {
     let http_client = Arc::new(http_client);
 
     let app_handle = app.as_weak();
+    let profile_history = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let profile_return_details = Arc::new(Mutex::new(false));
+    let profile_story_return = Arc::new(Mutex::new(None::<String>));
+
+    let app_profile = app_handle.clone();
+    let wp_profile = Arc::clone(&wp_client);
+    let history_profile = Arc::clone(&profile_history);
+    let return_details_profile = Arc::clone(&profile_return_details);
+    app.on_user_profile_requested(move |username| {
+        let username = username.to_string();
+        if username.trim().is_empty() {
+            return;
+        }
+        if let Some(app) = app_profile.upgrade() {
+            app.set_is_reading(false);
+            if !app.get_show_user_profile() {
+                if let Ok(mut history) = history_profile.lock() {
+                    history.clear();
+                    history.push(None);
+                }
+                if let Ok(mut back_to_details) = return_details_profile.lock() {
+                    *back_to_details = app.get_show_details();
+                }
+            } else if let Ok(mut history) = history_profile.lock() {
+                history.push(Some(app.get_viewed_profile_username().to_string()));
+            }
+        }
+        iniciar_carga_perfil_publico(app_profile.clone(), Arc::clone(&wp_profile), username);
+    });
+
+    let app_profile_back = app_handle.clone();
+    let wp_profile_back = Arc::clone(&wp_client);
+    let history_back = Arc::clone(&profile_history);
+    let return_details_back = Arc::clone(&profile_return_details);
+    app.on_user_profile_back_requested(move || {
+        let target = history_back.lock().ok().and_then(|mut h| h.pop()).flatten();
+        if let Some(username) = target {
+            iniciar_carga_perfil_publico(
+                app_profile_back.clone(),
+                Arc::clone(&wp_profile_back),
+                username,
+            );
+        } else if let Some(app) = app_profile_back.upgrade() {
+            app.set_show_user_profile(false);
+            let restore_details = return_details_back.lock().map(|v| *v).unwrap_or(false);
+            app.set_show_details(restore_details);
+            if let Ok(mut flag) = return_details_back.lock() {
+                *flag = false;
+            }
+        }
+    });
+
+    let app_profile_story = app_handle.clone();
+    let state_profile_story = Arc::clone(&app_state);
+    let wp_profile_story = Arc::clone(&wp_client);
+    let story_return = Arc::clone(&profile_story_return);
+    app.on_user_profile_story_requested(move |story_id| {
+        let Some(app) = app_profile_story.upgrade() else {
+            return;
+        };
+        if let Ok(mut return_to) = story_return.lock() {
+            *return_to = Some(app.get_viewed_profile_username().to_string());
+        }
+        app.set_show_user_profile(false);
+        cargar_detalles_en_ui(
+            app_profile_story.clone(),
+            Arc::clone(&state_profile_story),
+            Arc::clone(&wp_profile_story),
+            story_id.to_string(),
+        );
+    });
+
     // Si hay una cookie `token` guardada, verificamos con Wattpad si sigue vigente.
     if tiene_sesion {
         app.set_is_loading(true);
         let app_weak = app_handle.clone();
         let state_verify = Arc::clone(&app_state);
+        let library_verify = Arc::clone(&library_items);
         let wp_verify = Arc::clone(&wp_client);
         let http_verify = Arc::clone(&http_client);
         let store_verify = Arc::clone(&cookie_store);
@@ -450,7 +731,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         app.set_error_message("".into());
                         app.set_is_loading(false);
                     }
-                    cargar_datos_usuario(app_weak, state_verify, wp_verify);
+                    cargar_datos_usuario(app_weak, state_verify, wp_verify, library_verify);
                 }
                 Err(err) => {
                     eprintln!("La sesión guardada ya no es válida: {}", err);
@@ -472,6 +753,51 @@ fn main() -> Result<(), slint::PlatformError> {
         }))
         .unwrap();
     }
+
+    let app_comments = app_handle.clone();
+    app.on_reader_comments_requested(move |part_id| {
+        let part_id = part_id.to_string();
+        if part_id.trim().is_empty() { return; }
+        let Some(app) = app_comments.upgrade() else { return; };
+        app.set_reader_comments_loading(true);
+        app.set_reader_comments_error("".into());
+        app.set_reader_comments(slint::ModelRc::default());
+        let app_weak = app_comments.clone();
+        slint::spawn_local(Compat::new(async move {
+            match api::obtener_comentarios_capitulo(&part_id).await {
+                Ok(comments) => {
+                    let mut items = Vec::with_capacity(comments.len());
+                    for comment in comments {
+                        let avatar = api::descargar_imagen_cache(
+                            &comment.avatar_url,
+                            &format!("comment_avatar_{}", comment.username),
+                        ).await.and_then(|path| slint::Image::load_from_path(&path).ok()).unwrap_or_default();
+                        items.push(ReaderCommentItem {
+                            username: comment.username.into(),
+                            full_name: comment.full_name.into(),
+                            avatar,
+                            text: comment.text.into(),
+                            date: comment.date.into(),
+                            depth: comment.depth as i32,
+                        });
+                    }
+                    if let Some(app) = app_weak.upgrade() {
+                        if app.get_reader_chapter_id().as_str() == part_id {
+                            app.set_reader_comments(slint::ModelRc::new(slint::VecModel::from(items)));
+                            app.set_reader_comments_error("".into());
+                            app.set_reader_comments_loading(false);
+                        }
+                    }
+                }
+                Err(error) => if let Some(app) = app_weak.upgrade() {
+                    if app.get_reader_chapter_id().as_str() == part_id {
+                        app.set_reader_comments_error(error.into());
+                        app.set_reader_comments_loading(false);
+                    }
+                },
+            }
+        })).unwrap();
+    });
 
     // --- Navegación (Bottom Navigation Bar) ---
     let app_handle_nav = app_handle.clone();
@@ -555,6 +881,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // --- Login ---
     let app_handle_login = app_handle.clone();
     let state_login = Arc::clone(&app_state);
+    let library_login = Arc::clone(&library_items);
     let wp_login = Arc::clone(&wp_client);
     let http_login = Arc::clone(&http_client);
     let cookie_store_login = Arc::clone(&cookie_store);
@@ -562,6 +889,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_login_requested(move |username, password| {
         let app_weak = app_handle_login.clone();
         let state_arc = Arc::clone(&state_login);
+        let library_arc = Arc::clone(&library_login);
         let wp = Arc::clone(&wp_login);
         let http = Arc::clone(&http_login);
         let cookie_store_arc = Arc::clone(&cookie_store_login);
@@ -594,7 +922,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         app.set_is_logged_in(true);
                         app.set_is_loading(false);
                     }
-                    cargar_datos_usuario(app_weak, state_arc, wp);
+                    cargar_datos_usuario(app_weak, state_arc, wp, library_arc);
                 }
                 Err(msg) => {
                     eprintln!("Error de autenticación: {}", msg);
@@ -683,6 +1011,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             id: story.id.into(),
                             title: story.title.into(),
                             author: story.author.into(),
+                            author_username: story.author_username.into(),
                             description: story.description.into(),
                             cover,
                             reads: story.reads.min(i32::MAX as u64) as i32,
@@ -726,11 +1055,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let app_handle_download = app_handle.clone();
     let state_download = Arc::clone(&app_state);
     let wp_download = Arc::clone(&wp_client);
+    let library_download = Arc::clone(&library_items);
 
     app.on_download_story_requested(move |story_id| {
         let app_weak = app_handle_download.clone();
         let state_arc = Arc::clone(&state_download);
         let wp = Arc::clone(&wp_download);
+        let stored_items = Arc::clone(&library_download);
         let id = story_id.to_string();
 
         if let Some(app) = app_weak.upgrade() {
@@ -765,6 +1096,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         "Historia {} descargada y encriptada ({} capítulos).",
                         id, num_capitulos
                     );
+                    if let Ok(mut items) = stored_items.lock() {
+                        for item in items.iter_mut() {
+                            if item.id.as_str() == id { item.is_downloaded = true; }
+                        }
+                    }
                     if let Some(app) = app_weak.upgrade() {
                         let model = app.get_library_stories();
                         let updated: Vec<LibraryStoryItem> = model
@@ -812,6 +1148,31 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     });
 
+    let app_continue = app_handle.clone();
+    let state_continue = Arc::clone(&app_state);
+    let wp_continue = Arc::clone(&wp_client);
+    app.on_continue_reading_requested(move |story_id| {
+        abrir_historia_para_lectura(
+            app_continue.clone(),
+            Arc::clone(&state_continue),
+            Some(Arc::clone(&wp_continue)),
+            story_id.to_string(),
+            None,
+            None,
+        );
+    });
+
+    let app_library_options = app_handle.clone();
+    let library_options = Arc::clone(&library_items);
+    app.on_library_options_changed(move |query, sort_mode, filter_mode| {
+        let items = library_options.lock().map(|items| {
+            filtrar_ordenar_biblioteca(&items, query.as_str(), sort_mode, filter_mode)
+        }).unwrap_or_default();
+        if let Some(app) = app_library_options.upgrade() {
+            app.set_library_stories(slint::ModelRc::new(slint::VecModel::from(items)));
+        }
+    });
+
     let app_handle_chapter = app_handle.clone();
     let state_chapter = Arc::clone(&app_state);
     let wp_chapter = Arc::clone(&wp_client);
@@ -830,11 +1191,58 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     });
 
+    let app_vote = app_handle.clone();
+    app.on_chapter_vote_requested(move |chapter_index| {
+        let Some(app) = app_vote.upgrade() else { return; };
+        if !app.get_is_logged_in() {
+            app.set_error_message("Inicia sesión para votar capítulos.".into());
+            return;
+        }
+        let index = chapter_index.max(0) as usize;
+        let Some(chapter) = app.get_detail_chapters().iter().nth(index) else { return; };
+        if !chapter.voting_available { return; }
+        let story_id = app.get_current_story().id.to_string();
+        let part_id = chapter.id.to_string();
+        let was_voted = chapter.voted;
+        app.set_is_loading(true);
+        let app_weak = app_vote.clone();
+        slint::spawn_local(Compat::new(async move {
+            match api::cambiar_voto_capitulo(&story_id, &part_id, was_voted).await {
+                Ok(voted) => {
+                    if let Some(app) = app_weak.upgrade() {
+                        let mut chapters = app.get_detail_chapters().iter().collect::<Vec<_>>();
+                        if let Some(chapter) = chapters.get_mut(index) {
+                            chapter.voted = voted;
+                            chapter.votes = if voted { chapter.votes.saturating_add(1) } else { chapter.votes.saturating_sub(1) };
+                        }
+                        app.set_detail_chapters(slint::ModelRc::new(slint::VecModel::from(chapters)));
+                        app.set_error_message("".into());
+                        app.set_is_loading(false);
+                    }
+                }
+                Err(error) => if let Some(app) = app_weak.upgrade() {
+                    app.set_error_message(error.into());
+                    app.set_is_loading(false);
+                },
+            }
+        })).unwrap();
+    });
+
     let app_handle_details_back = app_handle.clone();
+    let wp_details_back = Arc::clone(&wp_client);
+    let profile_story_back = Arc::clone(&profile_story_return);
     app.on_details_back_clicked(move || {
         if let Some(app) = app_handle_details_back.upgrade() {
             app.set_show_details(false);
             app.set_error_message("".into());
+            let return_to_profile = profile_story_back.lock().ok().and_then(|mut p| p.take());
+            if let Some(username) = return_to_profile {
+                iniciar_carga_perfil_publico(
+                    app_handle_details_back.clone(),
+                    Arc::clone(&wp_details_back),
+                    username,
+                );
+            }
         }
     });
 

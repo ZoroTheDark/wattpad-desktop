@@ -333,11 +333,17 @@ fn construir_vista_capitulo(estado: &EstadoLector) -> Option<(String, String)> {
 }
 
 fn extraer_contenido_capitulo(html: &str) -> &str {
-    let lower = html.to_ascii_lowercase();
-    if let Some(body_start) = lower.find("<body") {
-        if let Some(start) = lower[body_start..].find('>') {
+    // Buscar sin transformar una copia completa del capítulo a minúsculas.
+    let find_ascii_case_insensitive = |haystack: &str, needle: &str| {
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    };
+    if let Some(body_start) = find_ascii_case_insensitive(html, "<body") {
+        if let Some(start) = find_ascii_case_insensitive(&html[body_start..], ">") {
             let content_start = body_start + start + 1;
-            if let Some(end) = lower[content_start..].find("</body>") {
+            if let Some(end) = find_ascii_case_insensitive(&html[content_start..], "</body>") {
                 return &html[content_start..content_start + end];
             }
         }
@@ -406,10 +412,11 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                 return;
             }
 
-            let ventana_activa: Rc<RefCell<Option<(gtk::Window, wry::WebView)>>> =
+            let ventana_activa: Rc<RefCell<Option<(gtk::Window, wry::WebView, wry::WebContext)>>> =
                 Rc::new(RefCell::new(None));
-            let ventana_notificaciones: Rc<RefCell<Option<(gtk::Window, wry::WebView)>>> =
-                Rc::new(RefCell::new(None));
+            let ventana_notificaciones: Rc<
+                RefCell<Option<(gtk::Window, wry::WebView, wry::WebContext)>>,
+            > = Rc::new(RefCell::new(None));
             let estado_activo: Rc<RefCell<Option<EstadoLector>>> = Rc::new(RefCell::new(None));
 
             let ruta_datos = ruta_datos_webview();
@@ -418,8 +425,6 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                     eprintln!("No se pudo crear el directorio de datos de Wry: {err}");
                 }
             }
-            let mut web_context = wry::WebContext::new(Some(ruta_datos));
-
             let ventana_ref = Rc::clone(&ventana_activa);
             let ventana_notificaciones_ref = Rc::clone(&ventana_notificaciones);
             let estado_ref = Rc::clone(&estado_activo);
@@ -427,8 +432,11 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
             gtk::glib::timeout_add_local(Duration::from_millis(50), move || {
                 while let Ok(solicitud) = rx.try_recv() {
                     if matches!(&solicitud, SolicitudWebView::Notificaciones) {
-                        if let Some((prev_win, _)) = ventana_notificaciones_ref.borrow_mut().take()
+                        if let Some((prev_win, prev_webview, prev_context)) =
+                            ventana_notificaciones_ref.borrow_mut().take()
                         {
+                            drop(prev_webview);
+                            drop(prev_context);
                             prev_win.close();
                         }
                         let window = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -436,6 +444,7 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                         window.set_default_size(1000, 720);
                         let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
                         window.add(&vbox);
+                        let mut web_context = wry::WebContext::new(Some(ruta_datos.clone()));
                         match wry::WebViewBuilder::new_gtk(&vbox)
                             .with_web_context(&mut web_context)
                             .build()
@@ -447,16 +456,26 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                                     eprintln!(
                                         "No se pudo abrir las notificaciones de Wattpad: {err}"
                                     );
+                                    drop(webview);
                                     window.close();
                                     continue;
                                 }
-                                let close_ref = Rc::clone(&ventana_notificaciones_ref);
+                                let close_ref = Rc::downgrade(&ventana_notificaciones_ref);
                                 window.connect_delete_event(move |_, _| {
-                                    close_ref.borrow_mut().take();
+                                    if let Some(slot) = close_ref.upgrade() {
+                                        if let Some((old_window, old_webview, old_context)) =
+                                            slot.borrow_mut().take()
+                                        {
+                                            drop(old_webview);
+                                            drop(old_context);
+                                            drop(old_window);
+                                        }
+                                    }
                                     gtk::glib::Propagation::Proceed
                                 });
                                 window.show_all();
-                                *ventana_notificaciones_ref.borrow_mut() = Some((window, webview));
+                                *ventana_notificaciones_ref.borrow_mut() =
+                                    Some((window, webview, web_context));
                             }
                             Err(err) => {
                                 eprintln!("Error creando WebView de notificaciones: {err}");
@@ -474,7 +493,11 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                         continue;
                     };
 
-                    if let Some((prev_win, _)) = ventana_ref.borrow_mut().take() {
+                    if let Some((prev_win, prev_webview, prev_context)) =
+                        ventana_ref.borrow_mut().take()
+                    {
+                        drop(prev_webview);
+                        drop(prev_context);
                         prev_win.close();
                     }
                     *estado_ref.borrow_mut() = Some(nuevo_estado);
@@ -489,6 +512,7 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                     let ventana_ipc = Rc::clone(&ventana_ref);
                     let estado_ipc = Rc::clone(&estado_ref);
 
+                    let mut web_context = wry::WebContext::new(Some(ruta_datos.clone()));
                     match wry::WebViewBuilder::new_gtk(&vbox)
                         .with_web_context(&mut web_context)
                         .with_html(&html_completo)
@@ -572,7 +596,7 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                                 siguiente_vista
                             {
                                 if let Ok(ventana_opt) = ventana_ipc.try_borrow() {
-                                    if let Some((ref win, ref wv)) = *ventana_opt {
+                                    if let Some((ref win, ref wv, _)) = *ventana_opt {
                                         win.set_title(&nuevo_titulo);
                                         actualizar_html_en_webview(
                                             wv,
@@ -588,15 +612,23 @@ fn iniciar_hilo_lector() -> &'static mpsc::Sender<SolicitudWebView> {
                         .build()
                     {
                         Ok(webview) => {
-                            let ventana_cierre = Rc::clone(&ventana_ref);
+                            let ventana_cierre = Rc::downgrade(&ventana_ref);
                             let estado_cierre = Rc::clone(&estado_ref);
                             window.connect_delete_event(move |_, _| {
-                                ventana_cierre.borrow_mut().take();
+                                if let Some(slot) = ventana_cierre.upgrade() {
+                                    if let Some((old_window, old_webview, old_context)) =
+                                        slot.borrow_mut().take()
+                                    {
+                                        drop(old_webview);
+                                        drop(old_context);
+                                        drop(old_window);
+                                    }
+                                }
                                 estado_cierre.borrow_mut().take();
                                 gtk::glib::Propagation::Proceed
                             });
                             window.show_all();
-                            *ventana_ref.borrow_mut() = Some((window, webview));
+                            *ventana_ref.borrow_mut() = Some((window, webview, web_context));
                         }
                         Err(err) => {
                             eprintln!("Error creando WebView de lectura: {}", err);

@@ -1,6 +1,15 @@
 // ui/views/reader.slint
 import { Palette } from "../palette.slint";
-import { Button, Spinner } from "std-widgets.slint";
+import { Button, Spinner, ListView } from "std-widgets.slint";
+
+export struct ReaderCommentItem {
+    username: string,
+    full_name: string,
+    avatar: image,
+    text: string,
+    date: string,
+    depth: int,
+}
 
 export component ReaderView inherits Rectangle {
     background: Palette.bg-color;
@@ -9,10 +18,17 @@ export component ReaderView inherits Rectangle {
     in property <string> chapter-title: "";
     in property <int> current-chapter-index: 0;
     in property <int> total-chapters: 0;
+    in property <string> chapter-id: "";
+    in property <[ReaderCommentItem]> comments: [];
+    in property <bool> comments-loading: false;
+    in property <string> comments-error: "";
+    in-out property <bool> show-comments: false;
 
     callback close-requested();
     callback prev-chapter-requested();
     callback next-chapter-requested();
+    callback comments-requested(string);
+    callback author-clicked(string);
 
     VerticalLayout {
         padding: 0px;
@@ -53,10 +69,18 @@ export component ReaderView inherits Rectangle {
                     color: Palette.text-color;
                     vertical-alignment: center;
                 }
+
+                Button {
+                    text: root.show-comments ? "Ocultar comentarios" : "Comentarios";
+                    clicked => {
+                        root.show-comments = !root.show-comments;
+                        if root.show-comments { root.comments-requested(root.chapter-id); }
+                    }
+                }
             }
         }
 
-        VerticalLayout {
+        if !root.show-comments : VerticalLayout {
             vertical-stretch: 1;
             alignment: center;
             spacing: 14px;
@@ -86,6 +110,46 @@ export component ReaderView inherits Rectangle {
                 color: Palette.text-color;
                 horizontal-alignment: center;
                 wrap: word-wrap;
+            }
+        }
+
+        if root.show-comments : VerticalLayout {
+            vertical-stretch: 1;
+            padding: 18px;
+            spacing: 10px;
+            Text { text: "Comentarios del capítulo"; color: Palette.text-color; font-size: 18px; font-weight: 700; }
+            if root.comments-loading : Text { text: "Cargando comentarios…"; color: Palette.text-color; }
+            if root.comments-error != "" : Text { text: root.comments-error; color: #c62828; wrap: word-wrap; }
+            if !root.comments-loading && root.comments-error == "" && root.comments.length == 0 : Text { text: "Este capítulo aún no tiene comentarios."; color: Palette.text-color; }
+            if !root.comments-loading && root.comments-error == "" : ListView {
+                vertical-stretch: 1;
+                for comment in root.comments : Rectangle {
+                    height: 112px;
+                    border-radius: 8px;
+                    background: Palette.card-color;
+                    HorizontalLayout {
+                        padding: 8px;
+                        spacing: 10px;
+                        Rectangle {
+                            width: 38px; height: 38px; border-radius: 19px; clip: true; background: Palette.bg-color;
+                            if comment.avatar.width > 0 : Image { width: 100%; height: 100%; source: comment.avatar; image-fit: cover; }
+                        }
+                        VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: (comment.depth > 0 ? "↳ " : "") + comment.full_name;
+                                    enabled: comment.username != "";
+                                    clicked => { root.author-clicked(comment.username); }
+                                }
+                                Text { text: comment.date; color: Palette.text-color; font-size: 10px; vertical-alignment: center; }
+                            }
+                            Text { text: comment.text; color: Palette.text-color; font-size: 12px; wrap: word-wrap; vertical-stretch: 1; }
+                        }
+                    }
+                }
             }
         }
 

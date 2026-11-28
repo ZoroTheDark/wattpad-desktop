@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
-use wp_mini::field::{PartStubField, StoryField, UserStubField};
+use wp_mini::field::{PartStubField, StoryField, UserField, UserStubField};
 use wp_mini::WattpadClient;
 
 static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -17,6 +17,7 @@ pub struct UserProfile {
     pub username: String,
     pub full_name: String,
     pub avatar_url: String,
+    pub background_url: String,
     pub followers: u64,
     pub following: u64,
     pub stories_published: u64,
@@ -28,6 +29,7 @@ pub struct LibraryStory {
     pub id: String,
     pub title: String,
     pub author: String,
+    pub author_username: String,
     pub cover_url: String,
 }
 
@@ -36,6 +38,7 @@ pub struct SearchStory {
     pub id: String,
     pub title: String,
     pub author: String,
+    pub author_username: String,
     pub cover_url: String,
     pub reads: u64,
     pub votes: u64,
@@ -50,6 +53,9 @@ pub struct Chapter {
     pub id: String,
     pub title: String,
     pub index: usize,
+    pub votes: u64,
+    pub voted: bool,
+    pub voting_available: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -57,9 +63,101 @@ pub struct StoryDetails {
     pub id: String,
     pub title: String,
     pub author: String,
+    pub author_username: String,
     pub cover_url: String,
     pub description: String,
     pub chapters: Vec<Chapter>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PublicUser {
+    pub username: String,
+    pub full_name: String,
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PublicReadingList {
+    pub name: String,
+    pub stories: Vec<LibraryStory>,
+}
+
+pub struct PublicUserProfile {
+    pub profile: UserProfile,
+    pub stories: Vec<LibraryStory>,
+    pub followers: Vec<PublicUser>,
+    pub following: Vec<PublicUser>,
+    pub lists: Vec<PublicReadingList>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChapterComment {
+    pub username: String,
+    pub full_name: String,
+    pub avatar_url: String,
+    pub text: String,
+    pub date: String,
+    pub depth: u8,
+}
+
+pub async fn obtener_comentarios_capitulo(part_id: &str) -> Result<Vec<ChapterComment>, String> {
+    let http = obtener_http_client();
+    let mut next = Some(format!(
+        "https://www.wattpad.com/v5/comments/namespaces/parts/resources/{part_id}/comments?limit=50"
+    ));
+    let mut comments = Vec::new();
+    let mut pages = 0;
+    while let Some(url) = next.take() {
+        if pages >= 100 { break; }
+        pages += 1;
+        let response = http.get(url).header("Accept", "application/json").send().await
+            .map_err(|e| format!("No se pudieron cargar los comentarios: {e}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(sesion::parsear_error_wattpad(status.as_u16(), &body));
+        }
+        let value: serde_json::Value = response.json().await
+            .map_err(|e| format!("Respuesta inválida de comentarios: {e}"))?;
+        let rows = value.get("comments")
+            .or_else(|| value.get("data").and_then(|v| v.get("comments")))
+            .and_then(serde_json::Value::as_array)
+            .cloned().unwrap_or_default();
+        for row in &rows {
+            agregar_comentario(&mut comments, row, 0);
+        }
+        next = value.get("pagination").and_then(|v| v.get("nextUrl"))
+            .or_else(|| value.get("nextUrl"))
+            .and_then(serde_json::Value::as_str).map(str::to_owned);
+    }
+    Ok(comments)
+}
+
+fn agregar_comentario(comments: &mut Vec<ChapterComment>, value: &serde_json::Value, depth: u8) {
+    let text = value.get("text").or_else(|| value.get("comment"))
+        .or_else(|| value.get("body")).and_then(serde_json::Value::as_str).unwrap_or_default();
+    let user = value.get("user").or_else(|| value.get("author"));
+    let username = user.and_then(|u| u.get("username").or_else(|| u.get("name")))
+        .and_then(serde_json::Value::as_str).unwrap_or_default();
+    let full_name = user.and_then(|u| u.get("fullname").or_else(|| u.get("fullName")))
+        .and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).unwrap_or(username);
+    if !text.is_empty() {
+        comments.push(ChapterComment {
+            username: username.to_owned(),
+            full_name: full_name.to_owned(),
+            avatar_url: user.and_then(|u| u.get("avatar")).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+            text: text.to_owned(),
+            date: value.get("createdAt").or_else(|| value.get("createDate"))
+                .or_else(|| value.get("created")).or_else(|| value.get("date"))
+                .and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+            depth,
+        });
+    }
+    if depth < 4 {
+        if let Some(replies) = value.get("replies").and_then(serde_json::Value::as_array) {
+            for reply in replies { agregar_comentario(comments, reply, depth + 1); }
+        }
+    }
 }
 
 pub async fn obtener_detalles_historia(
@@ -74,12 +172,16 @@ pub async fn obtener_detalles_historia(
             id: story.id.clone(),
             title: story.title,
             author: story.author,
+            author_username: story.author_username,
             cover_url: story.cover_url,
             description: "Historia destacada disponible como vista previa local.".into(),
             chapters: vec![Chapter {
                 id: format!("{}-cap-1", story.id),
                 title: "Capítulo 1".into(),
                 index: 0,
+                votes: 0,
+                voted: false,
+                voting_available: false,
             }],
         });
     }
@@ -91,7 +193,7 @@ pub async fn obtener_detalles_historia(
         .get(url)
         .query(&[(
             "fields",
-            "id,title,description,cover,user(name,fullname),parts(id,title)",
+            "id,title,description,cover,user(name,fullname),parts(id,title,voteCount,voted)",
         )])
         .header("Accept", "application/json")
         .send()
@@ -119,6 +221,11 @@ pub async fn obtener_detalles_historia(
         .filter(|s| !s.is_empty())
         .unwrap_or("Autor desconocido")
         .to_owned();
+    let author_username = user
+        .and_then(|u| u.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     let chapters = value
         .get("parts")
         .and_then(serde_json::Value::as_array)
@@ -134,7 +241,15 @@ pub async fn obtener_detalles_historia(
                         .filter(|title| !title.trim().is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("Capítulo {}", index + 1));
-                    Some(Chapter { id, title, index })
+                    let voting_available = id.parse::<u64>().is_ok();
+                    Some(Chapter {
+                        id,
+                        title,
+                        index,
+                        votes: part.get("voteCount").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                        voted: part.get("voted").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                        voting_available,
+                    })
                 })
                 .collect()
         })
@@ -150,6 +265,7 @@ pub async fn obtener_detalles_historia(
             .unwrap_or("Historia sin título")
             .to_owned(),
         author,
+        author_username,
         cover_url: value
             .get("cover")
             .and_then(serde_json::Value::as_str)
@@ -164,6 +280,27 @@ pub async fn obtener_detalles_historia(
     })
 }
 
+/// Aplica el endpoint de voto de un capítulo con el cliente HTTP que comparte las cookies de sesión.
+pub async fn cambiar_voto_capitulo(story_id: &str, part_id: &str, voted: bool) -> Result<bool, String> {
+    let http = obtener_http_client();
+    let url = format!(
+        "https://www.wattpad.com/api/v3/stories/{story_id}/parts/{part_id}/votes"
+    );
+    let response = if voted {
+        http.delete(&url).send().await
+    } else {
+        http.post(&url).send().await
+    }
+    .map_err(|e| format!("No se pudo actualizar el voto: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(sesion::parsear_error_wattpad(status.as_u16(), &body));
+    }
+    Ok(!voted)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UserProfileApiResponse {
@@ -172,6 +309,8 @@ struct UserProfileApiResponse {
     #[serde(rename = "fullname")]
     full_name: Option<String>,
     avatar: Option<String>,
+    #[serde(rename = "backgroundUrl")]
+    background_url: Option<String>,
     description: Option<String>,
     num_followers: Option<u64>,
     num_following: Option<u64>,
@@ -358,12 +497,20 @@ pub async fn buscar_historias(
         .map(|s| {
             let author = s
                 .user
-                .and_then(|u| u.fullname.filter(|n| !n.is_empty()).or(u.name))
+                .as_ref()
+                .and_then(|u| {
+                    u.fullname
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .or(u.name.clone())
+                })
                 .unwrap_or_else(|| "Autor desconocido".to_string());
+            let author_username = s.user.and_then(|u| u.name).unwrap_or_default();
             SearchStory {
                 id: s.id,
                 title: s.title,
                 author,
+                author_username,
                 cover_url: s.cover.unwrap_or_default(),
                 reads: s.num_reads,
                 votes: s.vote_count,
@@ -467,11 +614,262 @@ pub async fn obtener_perfil(client: &WattpadClient) -> Result<UserProfile, Strin
         full_name: parsed.full_name.unwrap_or_else(|| username.clone()),
         username,
         avatar_url: parsed.avatar.unwrap_or_default(),
+        background_url: parsed.background_url.unwrap_or_default(),
         followers: parsed.num_followers.unwrap_or(0),
         following: parsed.num_following.unwrap_or(0),
         stories_published: parsed.num_stories_published.unwrap_or(0),
         description: parsed.description.unwrap_or_default(),
     })
+}
+
+pub async fn obtener_perfil_publico(
+    client: &WattpadClient,
+    username: &str,
+) -> Result<PublicUserProfile, String> {
+    let username = username.trim();
+    if username.is_empty() {
+        return Err("El nombre de usuario está vacío.".into());
+    }
+    let profile_fields = [
+        UserField::Username,
+        UserField::Name,
+        UserField::Avatar,
+        UserField::BackgroundUrl,
+        UserField::Description,
+        UserField::NumFollowers,
+        UserField::NumFollowing,
+        UserField::NumStoriesPublished,
+        UserField::NumLists,
+    ];
+    let profile = client
+        .user
+        .get_user_info(username, Some(&profile_fields))
+        .await
+        .map_err(|e| format!("No se pudo cargar el perfil: {e}"))?;
+    let story_fields = [
+        StoryField::Id,
+        StoryField::Title,
+        StoryField::Cover,
+        StoryField::User(vec![UserStubField::Username, UserStubField::FullName]),
+        StoryField::NumParts,
+    ];
+    let stories = client
+        .user
+        .get_user_stories(username, Some(&story_fields))
+        .map_err(|e| format!("No se pudieron consultar las historias: {e}"))?
+        .execute_all()
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("No se pudieron cargar las historias de @{username}: {e}");
+            Vec::new()
+        })
+        .into_iter()
+        .filter_map(|s| {
+            Some(LibraryStory {
+                id: s.id?,
+                title: s.title.unwrap_or_else(|| "Sin título".into()),
+                author: s
+                    .user
+                    .as_ref()
+                    .and_then(|u| u.fullname.clone())
+                    .unwrap_or_else(|| username.to_owned()),
+                author_username: s
+                    .user
+                    .and_then(|u| u.username)
+                    .unwrap_or_else(|| username.to_owned()),
+                cover_url: s.cover.unwrap_or_default(),
+            })
+        })
+        .collect();
+    let http = obtener_http_client();
+    let (followers, following, lists) = tokio::join!(
+        obtener_usuarios_publicos(http, username, "followers"),
+        obtener_usuarios_publicos(http, username, "following"),
+        obtener_listas_publicas(http, username),
+    );
+    let followers = followers.unwrap_or_else(|e| {
+        eprintln!("{e}");
+        Vec::new()
+    });
+    let following = following.unwrap_or_else(|e| {
+        eprintln!("{e}");
+        Vec::new()
+    });
+    let lists = lists.unwrap_or_else(|e| {
+        eprintln!("{e}");
+        Vec::new()
+    });
+
+    let profile_username = profile.username.unwrap_or_else(|| username.to_owned());
+    let full_name = profile
+        .full_name
+        .or_else(|| profile.name.clone())
+        .unwrap_or_else(|| profile_username.clone());
+    Ok(PublicUserProfile {
+        profile: UserProfile {
+            username: profile_username,
+            full_name,
+            avatar_url: profile.avatar.unwrap_or_default(),
+            background_url: profile.background_url.unwrap_or_default(),
+            followers: profile.num_followers.unwrap_or(0),
+            following: profile.num_following.unwrap_or(0),
+            stories_published: profile.num_stories_published.unwrap_or(0),
+            description: profile.description.unwrap_or_default(),
+        },
+        stories,
+        followers,
+        following,
+        lists,
+    })
+}
+
+async fn obtener_usuarios_publicos(
+    http: &reqwest::Client,
+    username: &str,
+    relation: &str,
+) -> Result<Vec<PublicUser>, String> {
+    let mut next = Some(format!("https://www.wattpad.com/api/v3/users/{username}/{relation}?limit=100&fields=users(username,fullname,avatar)"));
+    let mut users = Vec::new();
+    let mut pages = 0;
+    while let Some(url) = next.take() {
+        if pages >= 100 {
+            break;
+        }
+        pages += 1;
+        let response = http
+            .get(url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("No se pudieron cargar {relation}: {e}"))?;
+        if !response.status().is_success() {
+            break;
+        }
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| format!("Respuesta inválida de {relation}: {e}"))?;
+        let rows = value
+            .get("users")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        users.extend(rows.into_iter().filter_map(|u| {
+            let username = u
+                .get("username")
+                .or_else(|| u.get("name"))?
+                .as_str()?
+                .to_owned();
+            let full_name = u
+                .get("fullname")
+                .or_else(|| u.get("fullName"))
+                .and_then(|v| v.as_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&username)
+                .to_owned();
+            Some(PublicUser {
+                username,
+                full_name,
+                avatar_url: u
+                    .get("avatar")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        }));
+        next = value
+            .get("nextUrl")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+    }
+    Ok(users)
+}
+
+async fn obtener_listas_publicas(
+    http: &reqwest::Client,
+    username: &str,
+) -> Result<Vec<PublicReadingList>, String> {
+    let mut next = Some(format!("https://www.wattpad.com/api/v3/users/{username}/lists?fields=lists(id,name,stories(id,title,cover,user(name,fullname)))"));
+    let mut lists = Vec::new();
+    let mut pages = 0;
+    while let Some(url) = next.take() {
+        if pages >= 100 {
+            break;
+        }
+        pages += 1;
+        let response = http
+            .get(url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| format!("No se pudieron cargar las listas: {e}"))?;
+        if !response.status().is_success() {
+            break;
+        }
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| format!("Respuesta inválida de listas: {e}"))?;
+        let rows = value
+            .get("lists")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for list in rows {
+            let stories = list
+                .get("stories")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|s| {
+                    let id = s
+                        .get("id")?
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| s.get("id")?.as_u64().map(|v| v.to_string()))?;
+                    let user = s.get("user");
+                    let author_username = user
+                        .and_then(|u| u.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let author = user
+                        .and_then(|u| u.get("fullname").or_else(|| u.get("name")))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Autor desconocido")
+                        .to_owned();
+                    Some(LibraryStory {
+                        id,
+                        title: s
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Sin título")
+                            .to_owned(),
+                        author,
+                        author_username,
+                        cover_url: s
+                            .get("cover")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    })
+                })
+                .collect();
+            lists.push(PublicReadingList {
+                name: list
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Lista")
+                    .to_owned(),
+                stories,
+            });
+        }
+        next = value
+            .get("nextUrl")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+    }
+    Ok(lists)
 }
 
 fn parsear_historias_library_response(body: &str) -> Result<Vec<LibraryStory>, String> {
@@ -499,12 +897,20 @@ fn parsear_historias_library_response(body: &str) -> Result<Vec<LibraryStory>, S
         }
         let author = item
             .user
-            .and_then(|u| u.fullname.filter(|n| !n.is_empty()).or(u.name))
+            .as_ref()
+            .and_then(|u| {
+                u.fullname
+                    .clone()
+                    .filter(|n| !n.is_empty())
+                    .or(u.name.clone())
+            })
             .unwrap_or_else(|| "Autor desconocido".to_string());
+        let author_username = item.user.and_then(|u| u.name).unwrap_or_default();
         historias.push(LibraryStory {
             id,
             title: item.title.unwrap_or_else(|| "Sin título".to_string()),
             author,
+            author_username,
             cover_url: item.cover.unwrap_or_default(),
         });
     }
@@ -518,18 +924,21 @@ fn historias_destacadas_simuladas() -> Vec<LibraryStory> {
             id: "demo-1".to_string(),
             title: "Crónicas del Bosque de Niebla".to_string(),
             author: "Elena Valdés".to_string(),
+            author_username: String::new(),
             cover_url: String::new(),
         },
         LibraryStory {
             id: "demo-2".to_string(),
             title: "El Último Tren a Orión".to_string(),
             author: "Mateo Roldán".to_string(),
+            author_username: String::new(),
             cover_url: String::new(),
         },
         LibraryStory {
             id: "demo-3".to_string(),
             title: "Cartas Bajo la Lluvia".to_string(),
             author: "Sofía Márquez".to_string(),
+            author_username: String::new(),
             cover_url: String::new(),
         },
     ]

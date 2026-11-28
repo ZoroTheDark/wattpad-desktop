@@ -5,8 +5,8 @@ import { SearchView } from "views/search.slint";
 import { SearchStoryItem } from "views/search.slint";
 import { LibraryView, LibraryStoryItem } from "views/library.slint";
 import { CreateView } from "views/create.slint";
-import { ProfileView } from "views/profile.slint";
-import { ReaderView } from "views/reader.slint";
+import { ProfileView, UserProfileView, ProfileUserItem, ProfileStoryItem, ProfileReadingListItem } from "views/profile.slint";
+import { ReaderView, ReaderCommentItem } from "views/reader.slint";
 import { StoryDetailsView, ChapterData, StoryDetailsData } from "views/story_details.slint";
 import { Palette } from "palette.slint";
 import { NotificationsView } from "views/notifications.slint";
@@ -14,7 +14,11 @@ import { NotificationsView } from "views/notifications.slint";
 export { LibraryStoryItem }
 export { SearchStoryItem }
 export { ChapterData }
+export { ReaderCommentItem }
 export { StoryDetailsData }
+export { ProfileUserItem }
+export { ProfileStoryItem }
+export { ProfileReadingListItem }
 export { Palette }
 
 component NavItem inherits Rectangle {
@@ -112,9 +116,27 @@ export component AppWindow inherits Window {
     in-out property <string> reader-chapter-title: "";
     in-out property <int> reader-chapter-index: 0;
     in-out property <int> reader-total-chapters: 0;
+    in-out property <string> reader-chapter-id: "";
+    in-out property <[ReaderCommentItem]> reader-comments: [];
+    in-out property <bool> reader-comments-loading: false;
+    in-out property <string> reader-comments-error: "";
+    in-out property <bool> reader-show-comments: false;
     in-out property <bool> show-details: false;
     in-out property <StoryDetailsData> current-story;
     in-out property <[ChapterData]> detail-chapters: [];
+    in-out property <bool> show-user-profile: false;
+    in-out property <string> viewed-profile-username: "";
+    in-out property <string> viewed-profile-full-name: "";
+    in-out property <string> viewed-profile-description: "";
+    in-out property <image> viewed-profile-avatar;
+    in-out property <image> viewed-profile-background;
+    in-out property <int> viewed-profile-stories-count: 0;
+    in-out property <int> viewed-profile-followers-count: 0;
+    in-out property <int> viewed-profile-following-count: 0;
+    in-out property <[ProfileStoryItem]> viewed-profile-stories: [];
+    in-out property <[ProfileUserItem]> viewed-profile-followers: [];
+    in-out property <[ProfileUserItem]> viewed-profile-following: [];
+    in-out property <[ProfileReadingListItem]> viewed-profile-lists: [];
 
     callback login-requested(string, string);
     callback search-requested(string, string);
@@ -123,14 +145,21 @@ export component AppWindow inherits Window {
     callback home-story-clicked(string);
     callback search-story-clicked(string);
     callback chapter-clicked(int);
+    callback chapter-vote-requested(int);
     callback details-back-clicked();
     callback open-notifications();
     callback save-draft-requested(string, string);
     callback download-story-requested(string);
     callback read-story-requested(string);
+    callback library-options-changed(string, int, int);
+    callback continue-reading-requested(string);
     callback close-reader-requested();
     callback prev-chapter-requested();
     callback next-chapter-requested();
+    callback user-profile-requested(string);
+    callback user-profile-back-requested();
+    callback user-profile-story-requested(string);
+    callback reader-comments-requested(string);
 
     VerticalLayout {
         padding: 0px;
@@ -253,16 +282,40 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 background: Palette.bg-color;
 
-                if root.show-details : StoryDetailsView {
+                if root.show-user-profile : UserProfileView {
+                    width: 100%; height: 100%;
+                    username: root.viewed-profile-username;
+                    full-name: root.viewed-profile-full-name;
+                    description: root.viewed-profile-description;
+                    avatar: root.viewed-profile-avatar;
+                    background-image: root.viewed-profile-background;
+                    stories-count: root.viewed-profile-stories-count;
+                    followers-count: root.viewed-profile-followers-count;
+                    following-count: root.viewed-profile-following-count;
+                    stories: root.viewed-profile-stories;
+                    followers: root.viewed-profile-followers;
+                    following: root.viewed-profile-following;
+                    lists: root.viewed-profile-lists;
+                    is-loading: root.is-loading;
+                    error-message: root.error-message;
+                    back-clicked => { root.user-profile-back-requested(); }
+                    user-clicked(username) => { root.user-profile-requested(username); }
+                    story-clicked(story-id) => { root.user-profile-story-requested(story-id); }
+                }
+
+                if !root.show-user-profile && root.show-details : StoryDetailsView {
                     width: 100%;
                     height: 100%;
                     story: root.current-story;
                     chapters <=> root.detail-chapters;
+                    is-logged-in: root.is-logged-in;
                     chapter-clicked(index) => { root.chapter-clicked(index); }
+                    chapter-vote-requested(index) => { root.chapter-vote-requested(index); }
                     back-clicked => { root.details-back-clicked(); }
+                    author-clicked(username) => { root.user-profile-requested(username); }
                 }
 
-                if !root.show-details && root.current-tab == 0 : HomeView {
+                if !root.show-user-profile && !root.show-details && root.current-tab == 0 : HomeView {
                     width: 100%;
                     height: 100%;
                     stories <=> root.home-stories;
@@ -271,9 +324,10 @@ export component AppWindow inherits Window {
                     story-clicked(story-id) => {
                         root.home-story-clicked(story-id);
                     }
+                    author-clicked(username) => { root.user-profile-requested(username); }
                 }
 
-                if !root.show-details && root.current-tab == 1 : SearchView {
+                if !root.show-user-profile && !root.show-details && root.current-tab == 1 : SearchView {
                     width: 100%;
                     height: 100%;
                     search-query <=> root.search-query;
@@ -286,23 +340,31 @@ export component AppWindow inherits Window {
                     story-clicked(story-id) => {
                         root.search-story-clicked(story-id);
                     }
+                    author-clicked(username) => { root.user-profile-requested(username); }
                 }
 
-                if !root.show-details && root.current-tab == 2 : LibraryView {
+                if !root.show-user-profile && !root.show-details && root.current-tab == 2 : LibraryView {
                     width: 100%;
                     height: 100%;
                     stories <=> root.library-stories;
                     is-offline: root.is-offline;
                     is-loading <=> root.is-loading;
+                    options-changed(query, sort-mode, filter-mode) => {
+                        root.library-options-changed(query, sort-mode, filter-mode);
+                    }
                     download-requested(story-id) => {
                         root.download-story-requested(story-id);
                     }
                     read-requested(story-id) => {
                         root.read-story-requested(story-id);
                     }
+                    continue-requested(story-id) => {
+                        root.continue-reading-requested(story-id);
+                    }
+                    author-clicked(username) => { root.user-profile-requested(username); }
                 }
 
-                if !root.show-details && root.current-tab == 3 : CreateView {
+                if !root.show-user-profile && !root.show-details && root.current-tab == 3 : CreateView {
                     width: 100%;
                     height: 100%;
                     story-title <=> root.draft-title;
@@ -314,7 +376,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if !root.show-details && root.current-tab == 4 : ProfileView {
+                if !root.show-user-profile && !root.show-details && root.current-tab == 4 : ProfileView {
                     width: 100%;
                     height: 100%;
                     username <=> root.current-username;
@@ -329,9 +391,10 @@ export component AppWindow inherits Window {
                     logout-requested => {
                         root.logout-requested();
                     }
+                    open-public-profile => { root.user-profile-requested(root.current-username); }
                 }
 
-                if !root.show-details && root.current-tab == 5 : NotificationsView {
+                if !root.show-user-profile && !root.show-details && root.current-tab == 5 : NotificationsView {
                     width: 100%;
                     height: 100%;
                     open-notifications => { root.open-notifications(); }
@@ -339,7 +402,7 @@ export component AppWindow inherits Window {
             }
 
             // Barra de navegación inferior (Bottom Navigation Bar)
-            if !root.show-details : Rectangle {
+            if !root.show-details && !root.show-user-profile : Rectangle {
                 height: 60px;
                 background: Palette.bg-color;
                 border-width: 1px;
@@ -433,6 +496,11 @@ export component AppWindow inherits Window {
         chapter-title: root.reader-chapter-title;
         current-chapter-index: root.reader-chapter-index;
         total-chapters: root.reader-total-chapters;
+        chapter-id: root.reader-chapter-id;
+        comments: root.reader-comments;
+        comments-loading: root.reader-comments-loading;
+        comments-error: root.reader-comments-error;
+        show-comments <=> root.reader-show-comments;
         close-requested => {
             root.close-reader-requested();
         }
@@ -442,5 +510,7 @@ export component AppWindow inherits Window {
         next-chapter-requested => {
             root.next-chapter-requested();
         }
+        comments-requested(part-id) => { root.reader-comments-requested(part-id); }
+        author-clicked(username) => { root.user-profile-requested(username); }
     }
 }

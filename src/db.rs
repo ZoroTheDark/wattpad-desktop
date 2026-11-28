@@ -2,6 +2,42 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Default)]
+pub struct BibliotecaProgreso {
+    pub chapter_index: Option<usize>,
+    pub last_read_order: i64,
+    pub chapter_title: Option<String>,
+    pub local_chapters: usize,
+}
+
+pub fn cargar_progreso_biblioteca(conn: &Connection) -> Result<HashMap<String, BibliotecaProgreso>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT p.story_id, p.last_chapter_index, p.rowid, current.title,
+                (SELECT COUNT(*) FROM chapters c WHERE c.story_id = p.story_id)
+         FROM progress p
+         LEFT JOIN chapters current
+           ON current.story_id = p.story_id AND current.chapter_number = p.last_chapter_index + 1"
+    ).map_err(|e| format!("Error al consultar progreso de biblioteca: {}", e))?;
+    let rows = stmt.query_map([], |row| {
+        let chapter_index: i64 = row.get(1)?;
+        let title: Option<String> = row.get(3)?;
+        let count: i64 = row.get(4)?;
+        Ok((row.get::<_, String>(0)?, BibliotecaProgreso {
+            chapter_index: usize::try_from(chapter_index).ok(),
+            last_read_order: row.get(2)?,
+            chapter_title: title,
+            local_chapters: usize::try_from(count).unwrap_or(0),
+        }))
+    }).map_err(|e| format!("Error al leer progreso de biblioteca: {}", e))?;
+    let mut progress = HashMap::new();
+    for row in rows {
+        let (id, value) = row.map_err(|e| format!("Error al leer progreso de biblioteca: {}", e))?;
+        progress.insert(id, value);
+    }
+    Ok(progress)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DbStory {

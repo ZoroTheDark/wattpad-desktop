@@ -1,13 +1,17 @@
 import { Palette } from "../palette.slint";
 // ui/views/library.slint
-import { Button, ListView, Spinner } from "std-widgets.slint";
+import { Button, ListView, Spinner, LineEdit } from "std-widgets.slint";
 
 export struct LibraryStoryItem {
     id: string,
     title: string,
     author: string,
+    author_username: string,
     cover: image,
     is_downloaded: bool,
+    progress_chapter: string,
+    progress_state: int,
+    last_read_order: int,
 }
 
 export component LibraryView inherits Rectangle {
@@ -19,6 +23,12 @@ export component LibraryView inherits Rectangle {
 
     callback download-requested(string);
     callback read-requested(string);
+    callback author-clicked(string);
+    callback options-changed(string, int, int);
+    callback continue-requested(string);
+    in-out property <string> search-query: "";
+    in-out property <int> sort-mode: 0;
+    in-out property <int> filter-mode: 0;
 
     VerticalLayout {
         padding: 16px;
@@ -39,6 +49,25 @@ export component LibraryView inherits Rectangle {
                 font-size: 12px;
                 color: Palette.text-color;
                 vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Buscar por título o autor";
+                text <=> root.search-query;
+                accepted => { root.options-changed(root.search-query, root.sort-mode, root.filter-mode); }
+            }
+            Button { text: "Buscar"; clicked => { root.options-changed(root.search-query, root.sort-mode, root.filter-mode); } }
+            Button {
+                text: root.sort-mode == 0 ? "Orden: última lectura" : (root.sort-mode == 1 ? "Orden: título" : "Orden: autor");
+                clicked => { root.sort-mode = Math.mod(root.sort-mode + 1, 3); root.options-changed(root.search-query, root.sort-mode, root.filter-mode); }
+            }
+            Button {
+                text: root.filter-mode == 0 ? "Filtro: todos" : (root.filter-mode == 1 ? "En progreso" : (root.filter-mode == 2 ? "Completadas" : "Sin empezar"));
+                clicked => { root.filter-mode = Math.mod(root.filter-mode + 1, 4); root.options-changed(root.search-query, root.sort-mode, root.filter-mode); }
             }
         }
 
@@ -76,7 +105,7 @@ export component LibraryView inherits Rectangle {
             horizontal-stretch: 1;
             vertical-stretch: 1;
             for story in root.stories: Rectangle {
-                height: 92px;
+                height: 118px;
                 border-width: 1px;
                 border-color: #eeeeee;
                 border-radius: 8px;
@@ -124,12 +153,14 @@ export component LibraryView inherits Rectangle {
                             overflow: elide;
                         }
 
-                        Text {
-                            text: story.author;
-                            font-size: 12px;
+                        if story.progress_chapter != "" : Text {
+                            text: story.progress_chapter;
+                            font-size: 11px;
                             color: Palette.text-color;
                             overflow: elide;
                         }
+
+                        Button { text: story.author; enabled: story.author_username != ""; clicked => { root.author-clicked(story.author_username); } }
                     }
 
                     VerticalLayout {
@@ -145,12 +176,18 @@ export component LibraryView inherits Rectangle {
                         }
 
                         Button {
-                            text: "Detalles";
+                            text: story.progress_state > 0 ? "Continuar leyendo" : "Detalles";
                             primary: true;
                             enabled: !root.is-loading;
                             clicked => {
-                                root.read-requested(story.id);
+                                if (story.progress_state > 0) { root.continue-requested(story.id); }
+                                else { root.read-requested(story.id); }
                             }
+                        }
+                        if story.progress_state > 0 : Button {
+                            text: "Detalles";
+                            enabled: !root.is-loading;
+                            clicked => { root.read-requested(story.id); }
                         }
                     }
                 }

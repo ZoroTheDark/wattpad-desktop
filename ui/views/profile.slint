@@ -1,6 +1,26 @@
 import { Palette } from "../palette.slint";
 // ui/views/profile.slint
-import { Button } from "std-widgets.slint";
+import { Button, ListView, ScrollView } from "std-widgets.slint";
+
+export struct ProfileUserItem {
+    username: string,
+    full_name: string,
+    avatar: image,
+}
+
+export struct ProfileStoryItem {
+    id: string,
+    title: string,
+    author: string,
+    author_username: string,
+    cover: image,
+    collection_name: string,
+}
+
+export struct ProfileReadingListItem {
+    name: string,
+    stories: [ProfileStoryItem],
+}
 
 export component ProfileView inherits Rectangle {
     background: Palette.bg-color;
@@ -16,6 +36,7 @@ export component ProfileView inherits Rectangle {
     in property <bool> is-offline: false;
 
     callback logout-requested();
+    callback open-public-profile();
 
     VerticalLayout {
         padding: 20px;
@@ -191,10 +212,154 @@ export component ProfileView inherits Rectangle {
         }
 
         Button {
+            text: "Ver perfil público completo";
+            enabled: root.username != "";
+            clicked => { root.open-public-profile(); }
+        }
+
+        Button {
             text: root.is-loading ? "Cerrando sesión..." : "Cerrar Sesión";
             enabled: !root.is-loading;
             clicked => {
                 root.logout-requested();
+            }
+        }
+    }
+}
+
+export component UserProfileView inherits Rectangle {
+    background: Palette.bg-color;
+    in property <string> username: "";
+    in property <string> full-name: "";
+    in property <string> description: "";
+    in property <image> avatar;
+    in property <image> background-image;
+    in property <int> stories-count: 0;
+    in property <int> followers-count: 0;
+    in property <int> following-count: 0;
+    in property <[ProfileStoryItem]> stories: [];
+    in property <[ProfileUserItem]> followers: [];
+    in property <[ProfileUserItem]> following: [];
+    in property <[ProfileReadingListItem]> lists: [];
+    in property <bool> is-loading: false;
+    in property <string> error-message: "";
+    in-out property <int> section: 0;
+    in-out property <int> selected-list-index: -1;
+    callback back-clicked();
+    callback user-clicked(string);
+    callback story-clicked(string);
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            Button { text: "‹ Volver"; clicked => { root.back-clicked(); } }
+            Text { text: "Perfil de usuario"; font-size: 20px; font-weight: 700; color: Palette.text-color; vertical-alignment: center; }
+        }
+        Rectangle {
+            height: 152px;
+            background: Palette.card-color;
+            clip: true;
+            if root.background-image.width > 0 : Image { width: 100%; height: 100%; source: root.background-image; image-fit: cover; }
+            Rectangle {
+                x: 12px; y: 12px; width: 84px; height: 84px; border-radius: 42px;
+                background: Palette.bg-color; border-width: 2px; border-color: #eeeeee; clip: true;
+                if root.avatar.width > 0 : Image { width: 100%; height: 100%; source: root.avatar; image-fit: cover; }
+                if root.avatar.width == 0 : Text { text: "WP"; color: Palette.text-color; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            VerticalLayout {
+                x: 108px; y: 16px; width: parent.width - 120px; spacing: 3px;
+                Text { text: root.full-name; color: root.background-image.width > 0 ? #ffffff : Palette.text-color; font-size: 18px; font-weight: 700; overflow: elide; }
+                Text { text: "@" + root.username; color: root.background-image.width > 0 ? #ffffff : Palette.text-color; font-size: 13px; }
+            }
+        }
+        if root.description != "" : ScrollView {
+            height: 72px;
+            Text { text: root.description; color: Palette.text-color; font-size: 13px; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Button { text: "Historias " + root.stories-count; clicked => { root.selected-list-index = -1; root.section = 0; } }
+            Button { text: "Seguidores " + root.followers-count; clicked => { root.selected-list-index = -1; root.section = 1; } }
+            Button { text: "Seguidos " + root.following-count; clicked => { root.selected-list-index = -1; root.section = 2; } }
+            Button { text: "Listas"; clicked => { root.selected-list-index = -1; root.section = 3; } }
+        }
+        if root.is-loading : Text { text: "Cargando perfil…"; color: Palette.text-color; }
+        if !root.is-loading && root.error-message != "" : Text { text: root.error-message; color: #c62828; wrap: word-wrap; }
+        if !root.is-loading && root.section == 0 : ListView {
+            vertical-stretch: 1;
+            for story in root.stories : Rectangle {
+                height: 88px; border-radius: 8px; background: Palette.card-color;
+                HorizontalLayout {
+                    padding: 8px; spacing: 10px;
+                    Rectangle {
+                        width: 48px; height: 70px; clip: true; background: Palette.bg-color;
+                        if story.cover.width > 0 : Image { width: 100%; height: 100%; source: story.cover; image-fit: cover; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 3px;
+                        Text { text: story.title; color: Palette.text-color; font-size: 14px; font-weight: 700; overflow: elide; }
+                        Button { text: "por " + story.author; enabled: story.author_username != ""; clicked => { root.user-clicked(story.author_username); } }
+                    }
+                    Button { text: "Detalles"; clicked => { root.story-clicked(story.id); } }
+                }
+            }
+        }
+        if !root.is-loading && (root.section == 1 || root.section == 2) : ListView {
+            vertical-stretch: 1;
+            for person in (root.section == 1 ? root.followers : root.following) : Rectangle {
+                height: 72px; border-radius: 8px; background: Palette.card-color;
+                HorizontalLayout {
+                    padding: 8px; spacing: 10px;
+                    Rectangle {
+                        width: 52px; height: 52px; border-radius: 26px; clip: true; background: Palette.bg-color;
+                        if person.avatar.width > 0 : Image { width: 100%; height: 100%; source: person.avatar; image-fit: cover; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                        Text { text: person.full_name; color: Palette.text-color; font-size: 14px; font-weight: 600; overflow: elide; }
+                        Text { text: "@" + person.username; color: Palette.text-color; font-size: 12px; }
+                    }
+                    Button { text: "Ver perfil"; clicked => { root.user-clicked(person.username); } }
+                }
+            }
+        }
+        if !root.is-loading && root.section == 3 && root.selected-list-index < 0 : ListView {
+            vertical-stretch: 1;
+            for list[index] in root.lists : Rectangle {
+                height: 68px; border-radius: 8px; background: Palette.card-color;
+                HorizontalLayout {
+                    padding: 8px; spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 3px;
+                        Text { text: list.name; color: Palette.text-color; font-size: 15px; font-weight: 700; }
+                        Text { text: list.stories.length + " historias"; color: Palette.text-color; font-size: 11px; }
+                    }
+                    Button { text: "Abrir"; clicked => { root.selected-list-index = index; } }
+                }
+            }
+        }
+        if !root.is-loading && root.section == 3 && root.selected-list-index >= 0 && root.selected-list-index < root.lists.length : VerticalLayout {
+            vertical-stretch: 1;
+            HorizontalLayout {
+                Button { text: "‹ Listas"; clicked => { root.selected-list-index = -1; } }
+                Text { text: root.lists[root.selected-list-index].name; color: Palette.text-color; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for story in root.lists[root.selected-list-index].stories : Rectangle {
+                    height: 92px; border-radius: 8px; background: Palette.card-color;
+                    HorizontalLayout {
+                        padding: 8px; spacing: 10px;
+                        Rectangle { width: 48px; height: 72px; clip: true; if story.cover.width > 0 : Image { width: 100%; height: 100%; source: story.cover; image-fit: cover; } }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 3px;
+                            Text { text: story.title; color: Palette.text-color; font-size: 14px; font-weight: 700; overflow: elide; }
+                            Button { text: "por " + story.author; enabled: story.author_username != ""; clicked => { root.user-clicked(story.author_username); } }
+                        }
+                        Button { text: "Detalles"; clicked => { root.story-clicked(story.id); } }
+                    }
+                }
             }
         }
     }

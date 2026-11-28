@@ -6,6 +6,7 @@ export struct SearchStoryItem {
     id: string,
     title: string,
     author: string,
+    author_username: string,
     description: string,
     cover: image,
     reads: int,
@@ -31,6 +32,7 @@ export component SearchView inherits Rectangle {
 
     callback search-requested(string, string);
     callback story-clicked(string);
+    callback author-clicked(string);
 
     function filters-as-string() -> string {
         return "length=" + root.length-filter + ";updated=" + root.update-filter
@@ -159,7 +161,7 @@ export component SearchView inherits Rectangle {
                             alignment: center;
                             spacing: 5px;
                             Text { text: story.title; font-size: 16px; font-weight: 700; color: Palette.text-color; overflow: elide; }
-                            Text { text: "por " + story.author; font-size: 13px; color: Palette.text-color; overflow: elide; }
+                            Button { text: "por " + story.author; enabled: story.author_username != ""; clicked => { root.author-clicked(story.author_username); } }
                             Text {
                                 text: "Lecturas " + story.reads + "   ·   Votos " + story.votes + "   ·   Partes " + story.parts;
                                 font-size: 12px; color: Palette.text-color; overflow: elide;
