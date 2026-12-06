@@ -24,11 +24,14 @@ export component StoryDetailsView inherits Rectangle {
     in property <StoryDetailsData> story;
     in-out property <[ChapterData]> chapters: [];
     in property <bool> is-logged-in: false;
+    in property <bool> is-in-library: false;
+    in property <int> progress-chapter: -1;
 
     callback chapter-clicked(int);
     callback chapter-vote-requested(int);
     callback back-clicked();
     callback author-clicked(string);
+    callback add-to-library-requested(string);
 
     HorizontalLayout {
         padding: 18px;
@@ -59,6 +62,17 @@ export component StoryDetailsView inherits Rectangle {
 
             Button { text: "por " + root.story.author; enabled: root.story.author_username != ""; clicked => { root.author-clicked(root.story.author_username); } }
 
+            Button {
+                text: root.is-in-library ? "Ya en biblioteca" : "Añadir a biblioteca";
+                enabled: !root.is-in-library;
+                clicked => { root.add-to-library-requested(root.story.id); }
+            }
+
+            if root.progress-chapter >= 0 : Button {
+                text: "Continuar en capítulo " + (root.progress-chapter + 1);
+                clicked => { root.chapter-clicked(root.progress-chapter); }
+            }
+
             ScrollView {
                 vertical-stretch: 1;
                 Text {
@@ -86,9 +100,9 @@ export component StoryDetailsView inherits Rectangle {
                 for chapter[index] in root.chapters: Rectangle {
                     height: 52px;
                     border-width: 1px;
-                    border-color: #eeeeee;
+                    border-color: Palette.border-color;
                     border-radius: 6px;
-                    background: Palette.card-color;
+                    background: Palette.card-bg;
 
                     HorizontalLayout {
                         padding-left: 12px;

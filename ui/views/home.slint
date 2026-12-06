@@ -37,9 +37,9 @@ export component HomeView inherits Rectangle {
 
         if root.stories.length == 0 : Rectangle {
             vertical-stretch: 1;
-            background: Palette.card-color;
+            background: Palette.card-bg;
             border-width: 1px;
-            border-color: #eeeeee;
+            border-color: Palette.border-color;
             border-radius: 8px;
 
             VerticalLayout {
@@ -71,9 +71,9 @@ export component HomeView inherits Rectangle {
             for story in root.stories: Rectangle {
                 height: 92px;
                 border-width: 1px;
-                border-color: touch.has-hover ? #ff500a : #eeeeee;
+                border-color: touch.has-hover ? Palette.accent-color : Palette.border-color;
                 border-radius: 8px;
-                background: touch.has-hover ? Palette.card-color : Palette.bg-color;
+                background: touch.has-hover ? Palette.card-bg : Palette.bg-color;
 
                 touch := TouchArea {
                     mouse-cursor: pointer;
@@ -90,7 +90,7 @@ export component HomeView inherits Rectangle {
                         width: 48px;
                         height: 74px;
                         border-radius: 4px;
-                        background: Palette.card-color;
+                        background: Palette.card-bg;
                         clip: true;
 
                         if story.cover.width > 0 : Image {

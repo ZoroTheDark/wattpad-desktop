@@ -5,8 +5,11 @@ edition = "2021"
 
 [dependencies]
 async-compat = "0.2"
+cairo-rs = "0.21"
 chacha20poly1305 = "0.10"
 cookie_store = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+litehtml = { version = "0.2.6", features = ["pixbuf"] }
 notify-rust = "4.11"
 rand = "0.8"
 # Usa la misma versión que wp-mini para evitar conflictos de traits
@@ -19,10 +22,6 @@ sha2 = "0.10"
 slint = "1.19"
 tokio = { version = "1", features = ["full"] }
 wp-mini = "0.2.0-alpha.3"
-wry = "0.39"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
 
 [build-dependencies]
 slint-build = "1.19"

@@ -2,5 +2,14 @@ export global Palette {
     in-out property <bool> is-dark-mode: false;
     out property <color> bg-color: is-dark-mode ? #121212 : #ffffff;
     out property <color> text-color: is-dark-mode ? #e0e0e0 : #222222;
-    out property <color> card-color: is-dark-mode ? #1e1e1e : #fafafa;
+    out property <color> card-bg: is-dark-mode ? #1e1e1e : #fafafa;
+    out property <color> card-text: is-dark-mode ? #e0e0e0 : #222222;
+    out property <color> border-color: is-dark-mode ? #3a3a3a : #dddddd;
+    out property <color> placeholder-color: is-dark-mode ? #a1a1aa : #737373;
+    out property <color> accent-color: #ff500a;
+    out property <color> accent-text: #ffffff;
+    out property <color> overlay-text: #ffffff;
+    out property <color> error-color: is-dark-mode ? #ff8a80 : #b3261e;
+    out property <color> muted-text-color: is-dark-mode ? #aaaaaa : #666666;
+    out property <color> card-color: card-bg;
 }

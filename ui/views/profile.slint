@@ -51,9 +51,9 @@ export component ProfileView inherits Rectangle {
         }
 
         Rectangle {
-            background: Palette.card-color;
+            background: Palette.card-bg;
             border-width: 1px;
-            border-color: #eeeeee;
+            border-color: Palette.border-color;
             border-radius: 10px;
 
             VerticalLayout {
@@ -69,9 +69,9 @@ export component ProfileView inherits Rectangle {
                         width: 68px;
                         height: 68px;
                         border-radius: 34px;
-                        background: Palette.card-color;
+                        background: Palette.card-bg;
                         border-width: 2px;
-                        border-color: #eeeeee;
+                        border-color: Palette.border-color;
                         clip: true;
 
                         if root.avatar.width > 0 : Image {
@@ -134,7 +134,7 @@ export component ProfileView inherits Rectangle {
                         horizontal-stretch: 1;
                         background: Palette.bg-color;
                         border-width: 1px;
-                        border-color: #eeeeee;
+                        border-color: Palette.border-color;
                         border-radius: 6px;
 
                         VerticalLayout {
@@ -160,7 +160,7 @@ export component ProfileView inherits Rectangle {
                         horizontal-stretch: 1;
                         background: Palette.bg-color;
                         border-width: 1px;
-                        border-color: #eeeeee;
+                        border-color: Palette.border-color;
                         border-radius: 6px;
 
                         VerticalLayout {
@@ -186,7 +186,7 @@ export component ProfileView inherits Rectangle {
                         horizontal-stretch: 1;
                         background: Palette.bg-color;
                         border-width: 1px;
-                        border-color: #eeeeee;
+                        border-color: Palette.border-color;
                         border-radius: 6px;
 
                         VerticalLayout {
@@ -258,19 +258,19 @@ export component UserProfileView inherits Rectangle {
         }
         Rectangle {
             height: 152px;
-            background: Palette.card-color;
+            background: Palette.card-bg;
             clip: true;
             if root.background-image.width > 0 : Image { width: 100%; height: 100%; source: root.background-image; image-fit: cover; }
             Rectangle {
                 x: 12px; y: 12px; width: 84px; height: 84px; border-radius: 42px;
-                background: Palette.bg-color; border-width: 2px; border-color: #eeeeee; clip: true;
+                background: Palette.bg-color; border-width: 2px; border-color: Palette.border-color; clip: true;
                 if root.avatar.width > 0 : Image { width: 100%; height: 100%; source: root.avatar; image-fit: cover; }
                 if root.avatar.width == 0 : Text { text: "WP"; color: Palette.text-color; horizontal-alignment: center; vertical-alignment: center; }
             }
             VerticalLayout {
                 x: 108px; y: 16px; width: parent.width - 120px; spacing: 3px;
-                Text { text: root.full-name; color: root.background-image.width > 0 ? #ffffff : Palette.text-color; font-size: 18px; font-weight: 700; overflow: elide; }
-                Text { text: "@" + root.username; color: root.background-image.width > 0 ? #ffffff : Palette.text-color; font-size: 13px; }
+                Text { text: root.full-name; color: root.background-image.width > 0 ? Palette.overlay-text : Palette.text-color; font-size: 18px; font-weight: 700; overflow: elide; }
+                Text { text: "@" + root.username; color: root.background-image.width > 0 ? Palette.overlay-text : Palette.text-color; font-size: 13px; }
             }
         }
         if root.description != "" : ScrollView {
@@ -285,11 +285,11 @@ export component UserProfileView inherits Rectangle {
             Button { text: "Listas"; clicked => { root.selected-list-index = -1; root.section = 3; } }
         }
         if root.is-loading : Text { text: "Cargando perfil…"; color: Palette.text-color; }
-        if !root.is-loading && root.error-message != "" : Text { text: root.error-message; color: #c62828; wrap: word-wrap; }
+        if !root.is-loading && root.error-message != "" : Text { text: root.error-message; color: Palette.error-color; wrap: word-wrap; }
         if !root.is-loading && root.section == 0 : ListView {
             vertical-stretch: 1;
             for story in root.stories : Rectangle {
-                height: 88px; border-radius: 8px; background: Palette.card-color;
+                height: 88px; border-radius: 8px; background: Palette.card-bg;
                 HorizontalLayout {
                     padding: 8px; spacing: 10px;
                     Rectangle {
@@ -308,7 +308,7 @@ export component UserProfileView inherits Rectangle {
         if !root.is-loading && (root.section == 1 || root.section == 2) : ListView {
             vertical-stretch: 1;
             for person in (root.section == 1 ? root.followers : root.following) : Rectangle {
-                height: 72px; border-radius: 8px; background: Palette.card-color;
+                height: 72px; border-radius: 8px; background: Palette.card-bg;
                 HorizontalLayout {
                     padding: 8px; spacing: 10px;
                     Rectangle {
@@ -327,7 +327,7 @@ export component UserProfileView inherits Rectangle {
         if !root.is-loading && root.section == 3 && root.selected-list-index < 0 : ListView {
             vertical-stretch: 1;
             for list[index] in root.lists : Rectangle {
-                height: 68px; border-radius: 8px; background: Palette.card-color;
+                height: 68px; border-radius: 8px; background: Palette.card-bg;
                 HorizontalLayout {
                     padding: 8px; spacing: 10px;
                     VerticalLayout {
@@ -348,7 +348,7 @@ export component UserProfileView inherits Rectangle {
             ListView {
                 vertical-stretch: 1;
                 for story in root.lists[root.selected-list-index].stories : Rectangle {
-                    height: 92px; border-radius: 8px; background: Palette.card-color;
+                    height: 92px; border-radius: 8px; background: Palette.card-bg;
                     HorizontalLayout {
                         padding: 8px; spacing: 10px;
                         Rectangle { width: 48px; height: 72px; clip: true; if story.cover.width > 0 : Image { width: 100%; height: 100%; source: story.cover; image-fit: cover; } }

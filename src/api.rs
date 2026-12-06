@@ -108,54 +108,87 @@ pub async fn obtener_comentarios_capitulo(part_id: &str) -> Result<Vec<ChapterCo
     let mut comments = Vec::new();
     let mut pages = 0;
     while let Some(url) = next.take() {
-        if pages >= 100 { break; }
+        if pages >= 100 {
+            break;
+        }
         pages += 1;
-        let response = http.get(url).header("Accept", "application/json").send().await
+        let response = http
+            .get(url)
+            .header("Accept", "application/json")
+            .send()
+            .await
             .map_err(|e| format!("No se pudieron cargar los comentarios: {e}"))?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(sesion::parsear_error_wattpad(status.as_u16(), &body));
         }
-        let value: serde_json::Value = response.json().await
+        let value: serde_json::Value = response
+            .json()
+            .await
             .map_err(|e| format!("Respuesta inválida de comentarios: {e}"))?;
-        let rows = value.get("comments")
+        let rows = value
+            .get("comments")
             .or_else(|| value.get("data").and_then(|v| v.get("comments")))
             .and_then(serde_json::Value::as_array)
-            .cloned().unwrap_or_default();
+            .cloned()
+            .unwrap_or_default();
         for row in &rows {
             agregar_comentario(&mut comments, row, 0);
         }
-        next = value.get("pagination").and_then(|v| v.get("nextUrl"))
+        next = value
+            .get("pagination")
+            .and_then(|v| v.get("nextUrl"))
             .or_else(|| value.get("nextUrl"))
-            .and_then(serde_json::Value::as_str).map(str::to_owned);
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
     }
     Ok(comments)
 }
 
 fn agregar_comentario(comments: &mut Vec<ChapterComment>, value: &serde_json::Value, depth: u8) {
-    let text = value.get("text").or_else(|| value.get("comment"))
-        .or_else(|| value.get("body")).and_then(serde_json::Value::as_str).unwrap_or_default();
+    let text = value
+        .get("text")
+        .or_else(|| value.get("comment"))
+        .or_else(|| value.get("body"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
     let user = value.get("user").or_else(|| value.get("author"));
-    let username = user.and_then(|u| u.get("username").or_else(|| u.get("name")))
-        .and_then(serde_json::Value::as_str).unwrap_or_default();
-    let full_name = user.and_then(|u| u.get("fullname").or_else(|| u.get("fullName")))
-        .and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).unwrap_or(username);
+    let username = user
+        .and_then(|u| u.get("username").or_else(|| u.get("name")))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let full_name = user
+        .and_then(|u| u.get("fullname").or_else(|| u.get("fullName")))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(username);
     if !text.is_empty() {
         comments.push(ChapterComment {
             username: username.to_owned(),
             full_name: full_name.to_owned(),
-            avatar_url: user.and_then(|u| u.get("avatar")).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+            avatar_url: user
+                .and_then(|u| u.get("avatar"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             text: text.to_owned(),
-            date: value.get("createdAt").or_else(|| value.get("createDate"))
-                .or_else(|| value.get("created")).or_else(|| value.get("date"))
-                .and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+            date: value
+                .get("createdAt")
+                .or_else(|| value.get("createDate"))
+                .or_else(|| value.get("created"))
+                .or_else(|| value.get("date"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             depth,
         });
     }
     if depth < 4 {
         if let Some(replies) = value.get("replies").and_then(serde_json::Value::as_array) {
-            for reply in replies { agregar_comentario(comments, reply, depth + 1); }
+            for reply in replies {
+                agregar_comentario(comments, reply, depth + 1);
+            }
         }
     }
 }
@@ -246,8 +279,14 @@ pub async fn obtener_detalles_historia(
                         id,
                         title,
                         index,
-                        votes: part.get("voteCount").and_then(serde_json::Value::as_u64).unwrap_or(0),
-                        voted: part.get("voted").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                        votes: part
+                            .get("voteCount")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        voted: part
+                            .get("voted")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
                         voting_available,
                     })
                 })
@@ -281,11 +320,13 @@ pub async fn obtener_detalles_historia(
 }
 
 /// Aplica el endpoint de voto de un capítulo con el cliente HTTP que comparte las cookies de sesión.
-pub async fn cambiar_voto_capitulo(story_id: &str, part_id: &str, voted: bool) -> Result<bool, String> {
+pub async fn cambiar_voto_capitulo(
+    story_id: &str,
+    part_id: &str,
+    voted: bool,
+) -> Result<bool, String> {
     let http = obtener_http_client();
-    let url = format!(
-        "https://www.wattpad.com/api/v3/stories/{story_id}/parts/{part_id}/votes"
-    );
+    let url = format!("https://www.wattpad.com/api/v3/stories/{story_id}/parts/{part_id}/votes");
     let response = if voted {
         http.delete(&url).send().await
     } else {
@@ -1049,7 +1090,8 @@ fn ruta_cache_imagen(nombre_archivo: &str) -> PathBuf {
 /// Descarga una imagen remota a caché local para cargarla desde Slint con `Image::load_from_path`.
 pub async fn descargar_imagen_cache(url: &str, clave: &str) -> Option<PathBuf> {
     let url = url.trim();
-    if url.is_empty() {
+    if url.trim().is_empty() {
+        eprintln!("[imagenes] URL vacía para {clave}");
         return None;
     }
 
@@ -1063,9 +1105,15 @@ pub async fn descargar_imagen_cache(url: &str, clave: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    let ruta = ruta_cache_imagen(&format!("{}.img", safe_key));
+    let ruta = ruta_cache_imagen(&format!("{}.png", safe_key));
     if ruta.exists() {
-        return Some(ruta);
+        match std::fs::read(&ruta)
+            .ok()
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        {
+            Some(_) => return Some(ruta),
+            None => eprintln!("[imagenes] Caché inválida para {safe_key}; se volverá a descargar"),
+        }
     }
 
     if let Some(parent) = ruta.parent() {
@@ -1073,12 +1121,45 @@ pub async fn descargar_imagen_cache(url: &str, clave: &str) -> Option<PathBuf> {
     }
 
     let http = obtener_http_client();
-    let response = http.get(url).send().await.ok()?;
+    let response = match http.get(url).send().await {
+        Ok(response) => response,
+        Err(error) => {
+            eprintln!("[imagenes] Falló la descarga de {safe_key}: {error}");
+            return None;
+        }
+    };
     if !response.status().is_success() {
+        eprintln!(
+            "[imagenes] HTTP {} al descargar {safe_key}",
+            response.status()
+        );
         return None;
     }
-    let bytes = response.bytes().await.ok()?;
-    std::fs::write(&ruta, &bytes).ok()?;
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("[imagenes] Falló la lectura de {safe_key}: {error}");
+            return None;
+        }
+    };
+    let decoded = match image::load_from_memory(&bytes) {
+        Ok(image) => image,
+        Err(error) => {
+            eprintln!("[imagenes] Respuesta no reconocida como imagen para {safe_key}: {error}");
+            return None;
+        }
+    };
+    let mut png_bytes = Vec::new();
+    decoded
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .ok()?;
+    if let Err(error) = std::fs::write(&ruta, png_bytes) {
+        eprintln!("[imagenes] No se pudo guardar {safe_key} en caché: {error}");
+        return None;
+    }
     Some(ruta)
 }
 
@@ -1089,37 +1170,9 @@ pub struct EpubData {
 }
 
 pub fn ruta_epub(story_id: &str) -> PathBuf {
-    let base = if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
-        if !xdg_data.trim().is_empty() {
-            PathBuf::from(xdg_data).join("mi-cliente-wattpad")
-        } else {
-            PathBuf::from("mi-cliente-wattpad")
-        }
-    } else if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("mi-cliente-wattpad")
-        } else {
-            PathBuf::from("mi-cliente-wattpad")
-        }
-    } else {
-        PathBuf::from("mi-cliente-wattpad")
-    };
-
-    let safe_id: String = story_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-
-    base.join("epubs").join(format!("{}.epub", safe_id))
+    crate::paths::data_dir()
+        .join("epubs")
+        .join(format!("{story_id}.epub.enc"))
 }
 
 pub fn epub_descargado(story_id: &str) -> bool {

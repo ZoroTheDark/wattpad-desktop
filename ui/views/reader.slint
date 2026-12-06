@@ -1,6 +1,6 @@
 // ui/views/reader.slint
 import { Palette } from "../palette.slint";
-import { Button, Spinner, ListView } from "std-widgets.slint";
+import { Button, ListView, ScrollView } from "std-widgets.slint";
 
 export struct ReaderCommentItem {
     username: string,
@@ -11,6 +11,14 @@ export struct ReaderCommentItem {
     depth: int,
 }
 
+component ReaderScrollView inherits ScrollView {
+    in property <int> reset-token: 0;
+    changed reset-token => {
+        self.content-x = 0px;
+        self.content-y = 0px;
+    }
+}
+
 export component ReaderView inherits Rectangle {
     background: Palette.bg-color;
 
@@ -19,6 +27,11 @@ export component ReaderView inherits Rectangle {
     in property <int> current-chapter-index: 0;
     in property <int> total-chapters: 0;
     in property <string> chapter-id: "";
+    in property <image> chapter-image;
+    in property <int> scroll-reset-token: 0;
+    in property <int> font-size: 16;
+    in property <string> font-family: "sans-serif";
+    in property <string> theme: "theme-light";
     in property <[ReaderCommentItem]> comments: [];
     in property <bool> comments-loading: false;
     in property <string> comments-error: "";
@@ -29,6 +42,8 @@ export component ReaderView inherits Rectangle {
     callback next-chapter-requested();
     callback comments-requested(string);
     callback author-clicked(string);
+    callback reader-prefs-changed(int, string, string);
+
 
     VerticalLayout {
         padding: 0px;
@@ -36,9 +51,9 @@ export component ReaderView inherits Rectangle {
 
         Rectangle {
             height: 54px;
-            background: Palette.card-color;
+            background: Palette.card-bg;
             border-width: 1px;
-            border-color: #eeeeee;
+            border-color: Palette.border-color;
 
             HorizontalLayout {
                 padding-left: 12px;
@@ -82,34 +97,41 @@ export component ReaderView inherits Rectangle {
 
         if !root.show-comments : VerticalLayout {
             vertical-stretch: 1;
-            alignment: center;
-            spacing: 14px;
-            padding: 24px;
-
-            HorizontalLayout {
-                alignment: center;
-
-                Spinner {
-                    indeterminate: true;
-                    width: 36px;
-                    height: 36px;
+            spacing: 6px;
+            Rectangle {
+                height: 42px;
+                background: Palette.card-bg;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Text { text: "Tamaño " + root.font-size; color: Palette.text-color; vertical-alignment: center; }
+                    Button { text: "A−"; clicked => { root.reader-prefs-changed(root.font-size - 1, root.font-family, root.theme); } }
+                    Button { text: "A+"; clicked => { root.reader-prefs-changed(root.font-size + 1, root.font-family, root.theme); } }
+                    Button { text: "Fuente: " + root.font-family; clicked => {
+                        root.reader-prefs-changed(root.font-size, root.font-family == "sans-serif" ? "serif" : (root.font-family == "serif" ? "monospace" : "sans-serif"), root.theme);
+                    } }
+                    Button { text: "Tema: " + root.theme; clicked => {
+                        root.reader-prefs-changed(root.font-size, root.font-family, root.theme == "theme-light" ? "theme-sepia" : (root.theme == "theme-sepia" ? "theme-dark" : "theme-light"));
+                    } }
                 }
             }
-
-            Text {
-                text: "Abriendo lector...";
-                font-size: 16px;
-                font-weight: 700;
-                color: Palette.text-color;
-                horizontal-alignment: center;
-            }
-
-            if root.chapter-title != "" : Text {
-                text: root.chapter-title;
-                font-size: 13px;
-                color: Palette.text-color;
-                horizontal-alignment: center;
-                wrap: word-wrap;
+            Rectangle {
+                vertical-stretch: 1;
+                background: root.theme == "theme-dark" ? #121212 : (root.theme == "theme-sepia" ? #f4ecd8 : #ffffff);
+                ReaderScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: root.chapter-image.width * 1px;
+                    content-height: root.chapter-image.height * 1px;
+                    reset-token: root.scroll-reset-token;
+                    Image {
+                        source: root.chapter-image;
+                        width: root.chapter-image.width * 1px;
+                        height: root.chapter-image.height * 1px;
+                        image-fit: fill;
+                    }
+                }
             }
         }
 
@@ -119,14 +141,14 @@ export component ReaderView inherits Rectangle {
             spacing: 10px;
             Text { text: "Comentarios del capítulo"; color: Palette.text-color; font-size: 18px; font-weight: 700; }
             if root.comments-loading : Text { text: "Cargando comentarios…"; color: Palette.text-color; }
-            if root.comments-error != "" : Text { text: root.comments-error; color: #c62828; wrap: word-wrap; }
+            if root.comments-error != "" : Text { text: root.comments-error; color: Palette.error-color; wrap: word-wrap; }
             if !root.comments-loading && root.comments-error == "" && root.comments.length == 0 : Text { text: "Este capítulo aún no tiene comentarios."; color: Palette.text-color; }
             if !root.comments-loading && root.comments-error == "" : ListView {
                 vertical-stretch: 1;
                 for comment in root.comments : Rectangle {
                     height: 112px;
                     border-radius: 8px;
-                    background: Palette.card-color;
+                    background: Palette.card-bg;
                     HorizontalLayout {
                         padding: 8px;
                         spacing: 10px;
@@ -155,9 +177,9 @@ export component ReaderView inherits Rectangle {
 
         if root.total-chapters > 1 : Rectangle {
             height: 54px;
-            background: Palette.card-color;
+            background: Palette.card-bg;
             border-width: 1px;
-            border-color: #eeeeee;
+            border-color: Palette.border-color;
 
             HorizontalLayout {
                 padding-left: 16px;

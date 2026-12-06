@@ -1,6 +1,6 @@
 import { Palette } from "../palette.slint";
 // ui/views/search.slint
-import { LineEdit, Button, ListView, Spinner, ScrollView, CheckBox } from "std-widgets.slint";
+import { LineEdit, Button, ListView, Spinner, ScrollView } from "std-widgets.slint";
 
 export struct SearchStoryItem {
     id: string,
@@ -14,6 +14,48 @@ export struct SearchStoryItem {
     parts: int,
     is_completed: bool,
     is_mature: bool,
+}
+
+component FilterToggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback toggled();
+    height: 28px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            width: 17px;
+            height: 17px;
+            border-width: 1px;
+            border-radius: 3px;
+            border-color: root.checked ? Palette.accent-color : Palette.border-color;
+            background: root.checked ? Palette.accent-color : Palette.bg-color;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.checked ? "✓" : "";
+                color: Palette.accent-text;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.label;
+            color: Palette.text-color;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
 }
 
 export component SearchView inherits Rectangle {
@@ -72,9 +114,9 @@ export component SearchView inherits Rectangle {
         }
 
         if root.error-message != "" : Rectangle {
-                background: Palette.card-color;
+                background: Palette.card-bg;
             border-width: 1px;
-            border-color: #eeeeee;
+            border-color: Palette.border-color;
             border-radius: 6px;
             HorizontalLayout {
                 padding: 10px;
@@ -86,39 +128,48 @@ export component SearchView inherits Rectangle {
             vertical-stretch: 1;
             spacing: 16px;
 
-            ScrollView {
+            Rectangle {
                 preferred-width: 250px;
                 min-width: 200px;
                 max-width: 250px;
                 horizontal-stretch: 0;
                 vertical-stretch: 1;
-                VerticalLayout {
-                    spacing: 8px;
-                    Text { text: "Filtros"; font-size: 16px; font-weight: 700; color: Palette.text-color; }
+                border-width: 1px;
+                border-radius: 8px;
+                border-color: Palette.border-color;
+                background: Palette.card-bg;
+                ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        Text { text: "Filtros"; font-size: 16px; font-weight: 700; color: Palette.text-color; }
 
-                    Text { text: "Longitud"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
-                    CheckBox { text: "Cualquier Extensión"; checked: root.length-filter == 0; toggled => { root.length-filter = 0; } }
-                    CheckBox { text: "1-10 partes"; checked: root.length-filter == 1; toggled => { root.length-filter = 1; } }
-                    CheckBox { text: "10-20 partes"; checked: root.length-filter == 2; toggled => { root.length-filter = 2; } }
-                    CheckBox { text: "20-50 partes"; checked: root.length-filter == 3; toggled => { root.length-filter = 3; } }
-                    CheckBox { text: "50+ partes"; checked: root.length-filter == 4; toggled => { root.length-filter = 4; } }
+                        Text { text: "Longitud"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
+                        FilterToggle { label: "Cualquier Extensión"; checked: root.length-filter == 0; toggled => { root.length-filter = 0; } }
+                        FilterToggle { label: "1-10 partes"; checked: root.length-filter == 1; toggled => { root.length-filter = 1; } }
+                        FilterToggle { label: "10-20 partes"; checked: root.length-filter == 2; toggled => { root.length-filter = 2; } }
+                        FilterToggle { label: "20-50 partes"; checked: root.length-filter == 3; toggled => { root.length-filter = 3; } }
+                        FilterToggle { label: "50+ partes"; checked: root.length-filter == 4; toggled => { root.length-filter = 4; } }
 
-                    Text { text: "Última actualización"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
-                    CheckBox { text: "Cualquier momento"; checked: root.update-filter == 0; toggled => { root.update-filter = 0; } }
-                    CheckBox { text: "Hoy"; checked: root.update-filter == 1; toggled => { root.update-filter = 1; } }
-                    CheckBox { text: "Esta semana"; checked: root.update-filter == 2; toggled => { root.update-filter = 2; } }
-                    CheckBox { text: "Este mes"; checked: root.update-filter == 3; toggled => { root.update-filter = 3; } }
-                    CheckBox { text: "Este año"; checked: root.update-filter == 4; toggled => { root.update-filter = 4; } }
+                        Text { text: "Última actualización"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
+                        FilterToggle { label: "Cualquier momento"; checked: root.update-filter == 0; toggled => { root.update-filter = 0; } }
+                        FilterToggle { label: "Hoy"; checked: root.update-filter == 1; toggled => { root.update-filter = 1; } }
+                        FilterToggle { label: "Esta semana"; checked: root.update-filter == 2; toggled => { root.update-filter = 2; } }
+                        FilterToggle { label: "Este mes"; checked: root.update-filter == 3; toggled => { root.update-filter = 3; } }
+                        FilterToggle { label: "Este año"; checked: root.update-filter == 4; toggled => { root.update-filter = 4; } }
 
-                    Text { text: "Contenido"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
-                    CheckBox { text: "Mostrar solo completas"; checked <=> root.completed-only; }
-                    CheckBox { text: "Ocultar maduras"; checked <=> root.hide-mature; }
-                    CheckBox { text: "Ocultar historias gratis"; checked <=> root.hide-free; }
+                        Text { text: "Contenido"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
+                        FilterToggle { label: "Mostrar solo completas"; checked: root.completed-only; toggled => { root.completed-only = !root.completed-only; } }
+                        FilterToggle { label: "Ocultar maduras"; checked: root.hide-mature; toggled => { root.hide-mature = !root.hide-mature; } }
+                        FilterToggle { label: "Ocultar historias gratis"; checked: root.hide-free; toggled => { root.hide-free = !root.hide-free; } }
 
-                    Text { text: "Etiquetas"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
-                    LineEdit {
-                        placeholder-text: "Separadas por comas";
-                        text <=> root.tags-filter;
+                        Text { text: "Etiquetas"; font-size: 14px; font-weight: 700; color: Palette.text-color; }
+                        LineEdit {
+                            placeholder-text: "Separadas por comas";
+                            text <=> root.tags-filter;
+                        }
                     }
                 }
             }
@@ -129,9 +180,9 @@ export component SearchView inherits Rectangle {
                 for story in root.search-results: Rectangle {
                     height: 132px;
                     border-width: 1px;
-                    border-color: #eeeeee;
+                    border-color: Palette.border-color;
                     border-radius: 8px;
-                    background: touch.has-hover ? Palette.card-color : Palette.bg-color;
+                    background: touch.has-hover ? Palette.card-bg : Palette.bg-color;
                     clip: true;
 
                     touch := TouchArea {
@@ -146,7 +197,7 @@ export component SearchView inherits Rectangle {
                             width: 76px;
                             height: 112px;
                             border-radius: 4px;
-                            background: Palette.card-color;
+                            background: Palette.card-bg;
                             clip: true;
                             if story.cover.width > 0 : Image {
                                 width: 100%; height: 100%; source: story.cover; image-fit: cover;

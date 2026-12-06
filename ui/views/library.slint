@@ -73,9 +73,9 @@ export component LibraryView inherits Rectangle {
 
         if root.stories.length == 0 : Rectangle {
             vertical-stretch: 1;
-            background: Palette.card-color;
+            background: Palette.card-bg;
             border-width: 1px;
-            border-color: #eeeeee;
+            border-color: Palette.border-color;
             border-radius: 8px;
 
             VerticalLayout {
@@ -107,9 +107,9 @@ export component LibraryView inherits Rectangle {
             for story in root.stories: Rectangle {
                 height: 118px;
                 border-width: 1px;
-                border-color: #eeeeee;
+                border-color: Palette.border-color;
                 border-radius: 8px;
-                background: Palette.card-color;
+                background: Palette.card-bg;
 
                 HorizontalLayout {
                     padding: 8px;
@@ -120,7 +120,7 @@ export component LibraryView inherits Rectangle {
                         width: 48px;
                         height: 74px;
                         border-radius: 4px;
-                        background: Palette.card-color;
+                        background: Palette.card-bg;
                         clip: true;
 
                         if story.cover.width > 0 : Image {

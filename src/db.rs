@@ -1,8 +1,8 @@
 // src/db.rs
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
 pub struct BibliotecaProgreso {
@@ -12,28 +12,38 @@ pub struct BibliotecaProgreso {
     pub local_chapters: usize,
 }
 
-pub fn cargar_progreso_biblioteca(conn: &Connection) -> Result<HashMap<String, BibliotecaProgreso>, String> {
-    let mut stmt = conn.prepare(
-        "SELECT p.story_id, p.last_chapter_index, p.rowid, current.title,
+pub fn cargar_progreso_biblioteca(
+    conn: &Connection,
+) -> Result<HashMap<String, BibliotecaProgreso>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.story_id, p.last_chapter_index, p.rowid, current.title,
                 (SELECT COUNT(*) FROM chapters c WHERE c.story_id = p.story_id)
          FROM progress p
          LEFT JOIN chapters current
-           ON current.story_id = p.story_id AND current.chapter_number = p.last_chapter_index + 1"
-    ).map_err(|e| format!("Error al consultar progreso de biblioteca: {}", e))?;
-    let rows = stmt.query_map([], |row| {
-        let chapter_index: i64 = row.get(1)?;
-        let title: Option<String> = row.get(3)?;
-        let count: i64 = row.get(4)?;
-        Ok((row.get::<_, String>(0)?, BibliotecaProgreso {
-            chapter_index: usize::try_from(chapter_index).ok(),
-            last_read_order: row.get(2)?,
-            chapter_title: title,
-            local_chapters: usize::try_from(count).unwrap_or(0),
-        }))
-    }).map_err(|e| format!("Error al leer progreso de biblioteca: {}", e))?;
+           ON current.story_id = p.story_id AND current.chapter_number = p.last_chapter_index + 1",
+        )
+        .map_err(|e| format!("Error al consultar progreso de biblioteca: {}", e))?;
+    let rows = stmt
+        .query_map([], |row| {
+            let chapter_index: i64 = row.get(1)?;
+            let title: Option<String> = row.get(3)?;
+            let count: i64 = row.get(4)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                BibliotecaProgreso {
+                    chapter_index: usize::try_from(chapter_index).ok(),
+                    last_read_order: row.get(2)?,
+                    chapter_title: title,
+                    local_chapters: usize::try_from(count).unwrap_or(0),
+                },
+            ))
+        })
+        .map_err(|e| format!("Error al leer progreso de biblioteca: {}", e))?;
     let mut progress = HashMap::new();
     for row in rows {
-        let (id, value) = row.map_err(|e| format!("Error al leer progreso de biblioteca: {}", e))?;
+        let (id, value) =
+            row.map_err(|e| format!("Error al leer progreso de biblioteca: {}", e))?;
         progress.insert(id, value);
     }
     Ok(progress)
@@ -57,25 +67,7 @@ pub struct DbChapter {
 }
 
 pub fn ruta_db() -> PathBuf {
-    if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
-        if !xdg_data.trim().is_empty() {
-            return PathBuf::from(xdg_data)
-                .join("mi-cliente-wattpad")
-                .join("wattpad.db");
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("mi-cliente-wattpad")
-                .join("wattpad.db");
-        }
-    }
-
-    PathBuf::from("wattpad.db")
+    crate::paths::data_dir().join("wattpad.db")
 }
 
 /// Inicializa la base de datos SQLite principal (`wattpad.db`) y crea las tablas necesarias.

@@ -39,25 +39,7 @@ struct WattpadApiError {
 }
 
 fn ruta_sesion() -> PathBuf {
-    if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
-        if !xdg_data.trim().is_empty() {
-            return PathBuf::from(xdg_data)
-                .join("mi-cliente-wattpad")
-                .join("wattpad_sesion.json");
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("mi-cliente-wattpad")
-                .join("wattpad_sesion.json");
-        }
-    }
-
-    PathBuf::from("wattpad_sesion.json")
+    crate::paths::data_dir().join("wattpad_sesion.json")
 }
 
 /// Devuelve `(wp_client, reqwest_client, cookie_store, tiene_token_en_disco)`.

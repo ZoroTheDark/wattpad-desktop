@@ -1,5 +1,5 @@
 // ui/app-window.slint
-import { LineEdit, Button } from "std-widgets.slint";
+import { LineEdit, Button, Palette as StdPalette } from "std-widgets.slint";
 import { HomeView } from "views/home.slint";
 import { SearchView } from "views/search.slint";
 import { SearchStoryItem } from "views/search.slint";
@@ -33,7 +33,7 @@ component NavItem inherits Rectangle {
 
     horizontal-stretch: 1;
     height: 100%;
-    background: touch.has-hover ? Palette.card-color : transparent;
+    background: touch.has-hover ? Palette.card-bg : transparent;
 
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -50,7 +50,7 @@ component NavItem inherits Rectangle {
             width: 24px;
             height: 3px;
             border-radius: 2px;
-            background: root.is-active ? #ff500a : transparent;
+            background: root.is-active ? Palette.accent-color : transparent;
             x: (parent.width - self.width) / 2;
         }
 
@@ -61,7 +61,7 @@ component NavItem inherits Rectangle {
                 width: 20px;
                 height: 20px;
                 source: root.current-icon;
-                colorize: root.is-active ? #ff500a : (root.is-dark ? #ffffff : #666666);
+                colorize: root.is-active ? Palette.accent-color : (root.is-dark ? Palette.overlay-text : Palette.muted-text-color);
                 image-fit: contain;
             }
             if root.current-icon.width == 0 : Text {
@@ -117,12 +117,19 @@ export component AppWindow inherits Window {
     in-out property <int> reader-chapter-index: 0;
     in-out property <int> reader-total-chapters: 0;
     in-out property <string> reader-chapter-id: "";
+    in-out property <image> reader-image;
+    in-out property <int> reader-scroll-reset-token: 0;
+    in-out property <int> reader-font-size: 16;
+    in-out property <string> reader-font-family: "sans-serif";
+    in-out property <string> reader-theme: "theme-light";
     in-out property <[ReaderCommentItem]> reader-comments: [];
     in-out property <bool> reader-comments-loading: false;
     in-out property <string> reader-comments-error: "";
     in-out property <bool> reader-show-comments: false;
     in-out property <bool> show-details: false;
     in-out property <StoryDetailsData> current-story;
+    in-out property <bool> current-story-is-in-library: false;
+    in-out property <int> current-story-progress-chapter: -1;
     in-out property <[ChapterData]> detail-chapters: [];
     in-out property <bool> show-user-profile: false;
     in-out property <string> viewed-profile-username: "";
@@ -160,6 +167,12 @@ export component AppWindow inherits Window {
     callback user-profile-back-requested();
     callback user-profile-story-requested(string);
     callback reader-comments-requested(string);
+    callback reader-prefs-changed(int, string, string);
+    callback add-to-library-requested(string);
+
+    changed is-dark-mode => {
+        StdPalette.color-scheme = is-dark-mode ? ColorScheme.dark : ColorScheme.light;
+    }
 
     VerticalLayout {
         padding: 0px;
@@ -170,7 +183,7 @@ export component AppWindow inherits Window {
             height: 52px;
             background: Palette.bg-color;
             border-width: 1px;
-            border-color: #eeeeee;
+            border-color: Palette.border-color;
 
             HorizontalLayout {
                 padding-left: 16px;
@@ -199,6 +212,7 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.is-dark-mode = !root.is-dark-mode;
                             Palette.is-dark-mode = root.is-dark-mode;
+                            StdPalette.color-scheme = root.is-dark-mode ? ColorScheme.dark : ColorScheme.light;
                         }
                     }
                 }
@@ -245,9 +259,9 @@ export component AppWindow inherits Window {
             }
 
             if root.error-message != "" : Rectangle {
-                background: Palette.card-color;
+                background: Palette.card-bg;
                 border-width: 1px;
-                border-color: #eeeeee;
+                border-color: Palette.border-color;
                 border-radius: 6px;
 
                 HorizontalLayout {
@@ -307,12 +321,15 @@ export component AppWindow inherits Window {
                     width: 100%;
                     height: 100%;
                     story: root.current-story;
+                    is-in-library: root.current-story-is-in-library;
+                    progress-chapter: root.current-story-progress-chapter;
                     chapters <=> root.detail-chapters;
                     is-logged-in: root.is-logged-in;
                     chapter-clicked(index) => { root.chapter-clicked(index); }
                     chapter-vote-requested(index) => { root.chapter-vote-requested(index); }
                     back-clicked => { root.details-back-clicked(); }
                     author-clicked(username) => { root.user-profile-requested(username); }
+                    add-to-library-requested(story-id) => { root.add-to-library-requested(story-id); }
                 }
 
                 if !root.show-user-profile && !root.show-details && root.current-tab == 0 : HomeView {
@@ -406,7 +423,7 @@ export component AppWindow inherits Window {
                 height: 60px;
                 background: Palette.bg-color;
                 border-width: 1px;
-                border-color: #eeeeee;
+                border-color: Palette.border-color;
 
                 HorizontalLayout {
                     padding: 0px;
@@ -497,6 +514,11 @@ export component AppWindow inherits Window {
         current-chapter-index: root.reader-chapter-index;
         total-chapters: root.reader-total-chapters;
         chapter-id: root.reader-chapter-id;
+        chapter-image: root.reader-image;
+        scroll-reset-token: root.reader-scroll-reset-token;
+        font-size: root.reader-font-size;
+        font-family: root.reader-font-family;
+        theme: root.reader-theme;
         comments: root.reader-comments;
         comments-loading: root.reader-comments-loading;
         comments-error: root.reader-comments-error;
@@ -509,6 +531,12 @@ export component AppWindow inherits Window {
         }
         next-chapter-requested => {
             root.next-chapter-requested();
+        }
+        reader-prefs-changed(size, family, theme) => {
+            root.reader-font-size = size;
+            root.reader-font-family = family;
+            root.reader-theme = theme;
+            root.reader-prefs-changed(size, family, theme);
         }
         comments-requested(part-id) => { root.reader-comments-requested(part-id); }
         author-clicked(username) => { root.user-profile-requested(username); }

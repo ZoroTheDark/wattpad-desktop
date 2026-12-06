@@ -4,6 +4,7 @@ mod crypto;
 mod db;
 mod lector_web;
 mod notifier;
+mod paths;
 mod sesion;
 mod state;
 
@@ -30,33 +31,51 @@ fn actualizar_capitulo_en_ui(app: &AppWindow, state: &AppState) {
         app.set_reader_chapter_title(chapter.title.clone().into());
         let is_dark_mode = app.get_is_dark_mode();
         let reader_prefs = lector_web::cargar_preferencias_lector(is_dark_mode);
-        lector_web::abrir_lector(
-            state.opened_story_id.clone(),
-            state.opened_story_title.clone(),
-            state.opened_chapters.clone(),
-            state.current_chapter_index,
-            is_dark_mode,
-            reader_prefs,
-        );
+        app.set_reader_font_size(reader_prefs.font_size as i32);
+        app.set_reader_font_family(reader_prefs.font_family.clone().into());
+        app.set_reader_theme(reader_prefs.theme.clone().into());
+        let html_capitulo = lector_web::html_capitulo_con_titulo(&chapter.title, &chapter.content);
+        match lector_web::renderizar_capitulo(&html_capitulo, &reader_prefs) {
+            Ok(image) => app.set_reader_image(image),
+            Err(err) => {
+                eprintln!("No se pudo renderizar el capítulo: {err}");
+                app.set_reader_image(slint::Image::default());
+                app.set_error_message("No se pudo renderizar este capítulo.".into());
+            }
+        }
+        // Al cambiar de capítulo, reinicia el ScrollView al inicio del contenido.
+        app.set_reader_scroll_reset_token(app.get_reader_scroll_reset_token().wrapping_add(1));
         app.set_is_reading(true);
         app.set_is_loading(false);
     }
 }
 
 async fn construir_items_biblioteca(historias: &[api::LibraryStory]) -> Vec<LibraryStoryItem> {
-    let (downloaded_ids, progress): (std::collections::HashSet<String>, std::collections::HashMap<String, db::BibliotecaProgreso>) = tokio::task::spawn_blocking(|| {
+    let (downloaded_ids, progress): (
+        std::collections::HashSet<String>,
+        std::collections::HashMap<String, db::BibliotecaProgreso>,
+    ) = tokio::task::spawn_blocking(|| {
         let Ok(conn) = db::inicializar_db() else {
-            return (std::collections::HashSet::new(), std::collections::HashMap::new());
+            return (
+                std::collections::HashSet::new(),
+                std::collections::HashMap::new(),
+            );
         };
         let Ok(locales) = db::cargar_historias_descargadas(&conn) else {
-            return (std::collections::HashSet::new(), db::cargar_progreso_biblioteca(&conn).unwrap_or_default());
+            return (
+                std::collections::HashSet::new(),
+                db::cargar_progreso_biblioteca(&conn).unwrap_or_default(),
+            );
         };
         let downloaded = locales
             .into_iter()
             .filter(|s| db::historia_descargada(&conn, &s.id).unwrap_or(false))
             .map(|s| s.id)
             .collect();
-        (downloaded, db::cargar_progreso_biblioteca(&conn).unwrap_or_default())
+        (
+            downloaded,
+            db::cargar_progreso_biblioteca(&conn).unwrap_or_default(),
+        )
     })
     .await
     .unwrap_or_default();
@@ -67,18 +86,36 @@ async fn construir_items_biblioteca(historias: &[api::LibraryStory]) -> Vec<Libr
         let downloaded = api::epub_descargado(&story.id) || downloaded_ids.contains(&story.id);
         let progress_state = match saved.chapter_index {
             None => 0,
-            Some(index) if downloaded && saved.local_chapters > 0 && index + 1 >= saved.local_chapters => 2,
+            Some(index)
+                if downloaded && saved.local_chapters > 0 && index + 1 >= saved.local_chapters =>
+            {
+                2
+            }
             Some(_) => 1,
         };
-        let progress_chapter = saved.chapter_index.map(|index| {
-            match saved.chapter_title.as_deref().filter(|title| !title.trim().is_empty()) {
-                Some(title) => format!("Capítulo {} guardado · {}", index + 1, title),
-                None => format!("Capítulo {} guardado", index + 1),
-            }
-        }).unwrap_or_default();
+        let progress_chapter = saved
+            .chapter_index
+            .map(|index| {
+                match saved
+                    .chapter_title
+                    .as_deref()
+                    .filter(|title| !title.trim().is_empty())
+                {
+                    Some(title) => format!("Capítulo {} guardado · {}", index + 1, title),
+                    None => format!("Capítulo {} guardado", index + 1),
+                }
+            })
+            .unwrap_or_default();
         let cover = api::descargar_imagen_cache(&story.cover_url, &format!("cover_{}", story.id))
             .await
-            .and_then(|path| slint::Image::load_from_path(&path).ok())
+            .and_then(|path| {
+                slint::Image::load_from_path(&path)
+                    .map_err(|error| {
+                        eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                        error
+                    })
+                    .ok()
+            })
             .unwrap_or_default();
 
         ui_items.push(LibraryStoryItem {
@@ -90,26 +127,37 @@ async fn construir_items_biblioteca(historias: &[api::LibraryStory]) -> Vec<Libr
             is_downloaded: downloaded,
             progress_chapter: progress_chapter.into(),
             progress_state,
-            last_read_order: saved.last_read_order.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            last_read_order: saved
+                .last_read_order
+                .clamp(i32::MIN as i64, i32::MAX as i64) as i32,
         });
     }
     ui_items
 }
 
-fn filtrar_ordenar_biblioteca(items: &[LibraryStoryItem], query: &str, sort_mode: i32, filter_mode: i32) -> Vec<LibraryStoryItem> {
+fn filtrar_ordenar_biblioteca(
+    items: &[LibraryStoryItem],
+    query: &str,
+    sort_mode: i32,
+    filter_mode: i32,
+) -> Vec<LibraryStoryItem> {
     let query = query.trim().to_lowercase();
-    let mut result: Vec<_> = items.iter().filter(|item| {
-        let matches_query = query.is_empty()
-            || item.title.to_string().to_lowercase().contains(&query)
-            || item.author.to_string().to_lowercase().contains(&query);
-        let matches_filter = match filter_mode {
-            1 => item.progress_state == 1,
-            2 => item.progress_state == 2,
-            3 => item.progress_state == 0,
-            _ => true,
-        };
-        matches_query && matches_filter
-    }).cloned().collect();
+    let mut result: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            let matches_query = query.is_empty()
+                || item.title.to_string().to_lowercase().contains(&query)
+                || item.author.to_string().to_lowercase().contains(&query);
+            let matches_filter = match filter_mode {
+                1 => item.progress_state == 1,
+                2 => item.progress_state == 2,
+                3 => item.progress_state == 0,
+                _ => true,
+            };
+            matches_query && matches_filter
+        })
+        .cloned()
+        .collect();
     match sort_mode {
         1 => result.sort_by_key(|item| item.title.to_string().to_lowercase()),
         2 => result.sort_by_key(|item| item.author.to_string().to_lowercase()),
@@ -137,14 +185,28 @@ async fn cargar_perfil_publico_en_ui(
                 &format!("user_avatar_{}", profile.username),
             )
             .await
-            .and_then(|p| slint::Image::load_from_path(&p).ok())
+            .and_then(|p| {
+                slint::Image::load_from_path(&p)
+                    .map_err(|error| {
+                        eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                        error
+                    })
+                    .ok()
+            })
             .unwrap_or_default();
             let background = api::descargar_imagen_cache(
                 &profile.background_url,
                 &format!("user_background_{}", profile.username),
             )
             .await
-            .and_then(|p| slint::Image::load_from_path(&p).ok())
+            .and_then(|p| {
+                slint::Image::load_from_path(&p)
+                    .map_err(|error| {
+                        eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                        error
+                    })
+                    .ok()
+            })
             .unwrap_or_default();
             let mut stories = Vec::with_capacity(public_profile.stories.len());
             for story in public_profile.stories {
@@ -153,7 +215,14 @@ async fn cargar_perfil_publico_en_ui(
                     &format!("user_story_{}", story.id),
                 )
                 .await
-                .and_then(|p| slint::Image::load_from_path(&p).ok())
+                .and_then(|p| {
+                    slint::Image::load_from_path(&p)
+                        .map_err(|error| {
+                            eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                            error
+                        })
+                        .ok()
+                })
                 .unwrap_or_default();
                 stories.push(ProfileStoryItem {
                     id: story.id.into(),
@@ -173,7 +242,14 @@ async fn cargar_perfil_publico_en_ui(
                         &format!("user_list_story_{}", story.id),
                     )
                     .await
-                    .and_then(|p| slint::Image::load_from_path(&p).ok())
+                    .and_then(|p| {
+                        slint::Image::load_from_path(&p)
+                            .map_err(|error| {
+                                eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                                error
+                            })
+                            .ok()
+                    })
                     .unwrap_or_default();
                     list_stories.push(ProfileStoryItem {
                         id: story.id.into(),
@@ -196,7 +272,14 @@ async fn cargar_perfil_publico_en_ui(
                     &format!("user_avatar_{}", user.username),
                 )
                 .await
-                .and_then(|p| slint::Image::load_from_path(&p).ok())
+                .and_then(|p| {
+                    slint::Image::load_from_path(&p)
+                        .map_err(|error| {
+                            eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                            error
+                        })
+                        .ok()
+                })
                 .unwrap_or_default();
                 followers.push(ProfileUserItem {
                     username: user.username.into(),
@@ -211,7 +294,14 @@ async fn cargar_perfil_publico_en_ui(
                     &format!("user_avatar_{}", user.username),
                 )
                 .await
-                .and_then(|p| slint::Image::load_from_path(&p).ok())
+                .and_then(|p| {
+                    slint::Image::load_from_path(&p)
+                        .map_err(|error| {
+                            eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                            error
+                        })
+                        .ok()
+                })
                 .unwrap_or_default();
                 following.push(ProfileUserItem {
                     username: user.username.into(),
@@ -344,7 +434,9 @@ fn cargar_datos_usuario(
         };
 
         let ui_items = construir_items_biblioteca(&historias).await;
-        if let Ok(mut stored) = library_items.lock() { *stored = ui_items.clone(); }
+        if let Ok(mut stored) = library_items.lock() {
+            *stored = ui_items.clone();
+        }
         if let Ok(mut state) = state_arc.lock() {
             state.library_stories = historias;
         }
@@ -368,6 +460,8 @@ fn abrir_historia_para_lectura(
     if let Some(app) = app_weak.upgrade() {
         app.set_is_loading(true);
         app.set_error_message("".into());
+        app.set_current_story_is_in_library(false);
+        app.set_current_story_progress_chapter(-1);
     }
 
     slint::spawn_local(Compat::new(async move {
@@ -531,12 +625,35 @@ fn cargar_detalles_en_ui(
         };
         match details_result {
             Ok(details) => {
+                let details_id = details.id.clone();
+                let (metadata_saved, chapters_saved) = db::inicializar_db()
+                    .and_then(|conn| {
+                        let metadata = db::cargar_historias_descargadas(&conn)?
+                            .iter()
+                            .any(|story| story.id == details_id);
+                        let chapters = db::historia_descargada(&conn, &details_id)?;
+                        Ok((metadata, chapters))
+                    })
+                    .unwrap_or((false, false));
+                let is_in_library =
+                    metadata_saved || chapters_saved || api::epub_descargado(&details_id);
+                let progress_chapter = db::obtener_progreso(&details_id)
+                    .filter(|index| *index < details.chapters.len())
+                    .map(|index| index.min(i32::MAX as usize) as i32)
+                    .unwrap_or(-1);
                 let cover = api::descargar_imagen_cache(
                     &details.cover_url,
                     &format!("details_cover_{}", details.id),
                 )
                 .await
-                .and_then(|path| slint::Image::load_from_path(&path).ok())
+                .and_then(|path| {
+                    slint::Image::load_from_path(&path)
+                        .map_err(|error| {
+                            eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                            error
+                        })
+                        .ok()
+                })
                 .unwrap_or_default();
                 let chapter_items = details
                     .chapters
@@ -544,15 +661,17 @@ fn cargar_detalles_en_ui(
                     .map(|chapter| {
                         let _chapter_identity = (&chapter.id, chapter.index);
                         ChapterData {
-                                id: chapter.id.clone().into(),
+                            id: chapter.id.clone().into(),
                             title: chapter.title.clone().into(),
-                                votes: chapter.votes.min(i32::MAX as u64) as i32,
-                                voted: chapter.voted,
-                                voting_available: chapter.voting_available,
+                            votes: chapter.votes.min(i32::MAX as u64) as i32,
+                            voted: chapter.voted,
+                            voting_available: chapter.voting_available,
                         }
                     })
                     .collect::<Vec<_>>();
                 if let Some(app) = app_weak.upgrade() {
+                    app.set_current_story_is_in_library(is_in_library);
+                    app.set_current_story_progress_chapter(progress_chapter);
                     app.set_current_story(StoryDetailsData {
                         id: details.id.into(),
                         title: details.title.into(),
@@ -757,8 +876,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let app_comments = app_handle.clone();
     app.on_reader_comments_requested(move |part_id| {
         let part_id = part_id.to_string();
-        if part_id.trim().is_empty() { return; }
-        let Some(app) = app_comments.upgrade() else { return; };
+        if part_id.trim().is_empty() {
+            return;
+        }
+        let Some(app) = app_comments.upgrade() else {
+            return;
+        };
         app.set_reader_comments_loading(true);
         app.set_reader_comments_error("".into());
         app.set_reader_comments(slint::ModelRc::default());
@@ -771,7 +894,17 @@ fn main() -> Result<(), slint::PlatformError> {
                         let avatar = api::descargar_imagen_cache(
                             &comment.avatar_url,
                             &format!("comment_avatar_{}", comment.username),
-                        ).await.and_then(|path| slint::Image::load_from_path(&path).ok()).unwrap_or_default();
+                        )
+                        .await
+                        .and_then(|path| {
+                            slint::Image::load_from_path(&path)
+                                .map_err(|error| {
+                                    eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                                    error
+                                })
+                                .ok()
+                        })
+                        .unwrap_or_default();
                         items.push(ReaderCommentItem {
                             username: comment.username.into(),
                             full_name: comment.full_name.into(),
@@ -783,20 +916,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     if let Some(app) = app_weak.upgrade() {
                         if app.get_reader_chapter_id().as_str() == part_id {
-                            app.set_reader_comments(slint::ModelRc::new(slint::VecModel::from(items)));
+                            app.set_reader_comments(slint::ModelRc::new(slint::VecModel::from(
+                                items,
+                            )));
                             app.set_reader_comments_error("".into());
                             app.set_reader_comments_loading(false);
                         }
                     }
                 }
-                Err(error) => if let Some(app) = app_weak.upgrade() {
-                    if app.get_reader_chapter_id().as_str() == part_id {
-                        app.set_reader_comments_error(error.into());
-                        app.set_reader_comments_loading(false);
+                Err(error) => {
+                    if let Some(app) = app_weak.upgrade() {
+                        if app.get_reader_chapter_id().as_str() == part_id {
+                            app.set_reader_comments_error(error.into());
+                            app.set_reader_comments_loading(false);
+                        }
                     }
-                },
+                }
             }
-        })).unwrap();
+        }))
+        .unwrap();
     });
 
     // --- Navegación (Bottom Navigation Bar) ---
@@ -814,7 +952,14 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    app.on_open_notifications(lector_web::abrir_notificaciones);
+    app.on_open_notifications({
+        let app_weak = app.as_weak();
+        move || {
+            if let Some(app) = app_weak.upgrade() {
+                app.set_error_message("Notificaciones: próximamente.".into());
+            }
+        }
+    });
 
     // --- Home: abrir historia destacada ---
     let app_handle_home = app_handle.clone();
@@ -1005,7 +1150,14 @@ fn main() -> Result<(), slint::PlatformError> {
                             &format!("search_cover_{}", story.id),
                         )
                         .await
-                        .and_then(|path| slint::Image::load_from_path(&path).ok())
+                        .and_then(|path| {
+                            slint::Image::load_from_path(&path)
+                                .map_err(|error| {
+                                    eprintln!("[imagenes] Slint no pudo abrir la imagen: {error}");
+                                    error
+                                })
+                                .ok()
+                        })
                         .unwrap_or_default();
                         items.push(SearchStoryItem {
                             id: story.id.into(),
@@ -1098,7 +1250,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                     if let Ok(mut items) = stored_items.lock() {
                         for item in items.iter_mut() {
-                            if item.id.as_str() == id { item.is_downloaded = true; }
+                            if item.id.as_str() == id {
+                                item.is_downloaded = true;
+                            }
                         }
                     }
                     if let Some(app) = app_weak.upgrade() {
@@ -1129,6 +1283,111 @@ fn main() -> Result<(), slint::PlatformError> {
 
             if let Some(app) = app_weak.upgrade() {
                 app.set_is_loading(false);
+            }
+        }))
+        .unwrap();
+    });
+
+    let app_handle_add_library = app_handle.clone();
+    let state_add_library = Arc::clone(&app_state);
+    let wp_add_library = Arc::clone(&wp_client);
+    let library_add_library = Arc::clone(&library_items);
+    app.on_add_to_library_requested(move |story_id| {
+        let id = story_id.to_string();
+        let app_weak = app_handle_add_library.clone();
+        if let Some(app) = app_weak.upgrade() {
+            if app.get_current_story_is_in_library() {
+                return;
+            }
+            app.set_is_loading(true);
+            app.set_error_message("".into());
+        }
+        let wp = Arc::clone(&wp_add_library);
+        let state = Arc::clone(&state_add_library);
+        let stored_items = Arc::clone(&library_add_library);
+
+        slint::spawn_local(Compat::new(async move {
+            let result = async {
+                let details = api::obtener_detalles_historia(&wp, &id).await?;
+                let db_story = db::DbStory {
+                    id: details.id.clone(),
+                    title: details.title.clone(),
+                    author: details.author.clone(),
+                    cover_url: details.cover_url.clone(),
+                };
+                tokio::task::spawn_blocking(move || {
+                    let mut conn = db::inicializar_db()?;
+                    db::guardar_historia_metadata(&mut conn, &db_story)
+                })
+                .await
+                .map_err(|err| format!("Error interno al guardar en biblioteca: {err}"))??;
+
+                let library_story = api::LibraryStory {
+                    id: details.id,
+                    title: details.title,
+                    author: details.author,
+                    author_username: details.author_username,
+                    cover_url: details.cover_url,
+                };
+                let item = construir_items_biblioteca(std::slice::from_ref(&library_story))
+                    .await
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| {
+                        "No se pudo preparar la historia para la biblioteca.".to_string()
+                    })?;
+                Ok::<_, String>((library_story, item))
+            }
+            .await;
+
+            match result {
+                Ok((library_story, item)) => {
+                    if let Ok(mut items) = stored_items.lock() {
+                        if let Some(existing) =
+                            items.iter_mut().find(|existing| existing.id == item.id)
+                        {
+                            *existing = item.clone();
+                        } else {
+                            items.push(item.clone());
+                        }
+                    }
+                    if let Ok(mut state) = state.lock() {
+                        if let Some(existing) = state
+                            .library_stories
+                            .iter_mut()
+                            .find(|story| story.id == library_story.id)
+                        {
+                            *existing = library_story.clone();
+                        } else {
+                            state.library_stories.push(library_story);
+                        }
+                    }
+                    if let Some(app) = app_weak.upgrade() {
+                        let mut visible: Vec<LibraryStoryItem> =
+                            app.get_library_stories().iter().collect();
+                        if let Some(existing) =
+                            visible.iter_mut().find(|existing| existing.id == item.id)
+                        {
+                            *existing = item;
+                        } else {
+                            visible.push(item);
+                        }
+                        app.set_library_stories(slint::ModelRc::new(slint::VecModel::from(
+                            visible,
+                        )));
+                        if app.get_current_story().id.as_str() == id {
+                            app.set_current_story_is_in_library(true);
+                        }
+                        app.set_is_loading(false);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("No se pudo añadir la historia a la biblioteca: {err}");
+                    if let Some(app) = app_weak.upgrade() {
+                        app.set_error_message(err.into());
+                        app.set_is_loading(false);
+                    }
+                }
             }
         }))
         .unwrap();
@@ -1165,9 +1424,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let app_library_options = app_handle.clone();
     let library_options = Arc::clone(&library_items);
     app.on_library_options_changed(move |query, sort_mode, filter_mode| {
-        let items = library_options.lock().map(|items| {
-            filtrar_ordenar_biblioteca(&items, query.as_str(), sort_mode, filter_mode)
-        }).unwrap_or_default();
+        let items = library_options
+            .lock()
+            .map(|items| filtrar_ordenar_biblioteca(&items, query.as_str(), sort_mode, filter_mode))
+            .unwrap_or_default();
         if let Some(app) = app_library_options.upgrade() {
             app.set_library_stories(slint::ModelRc::new(slint::VecModel::from(items)));
         }
@@ -1193,14 +1453,20 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let app_vote = app_handle.clone();
     app.on_chapter_vote_requested(move |chapter_index| {
-        let Some(app) = app_vote.upgrade() else { return; };
+        let Some(app) = app_vote.upgrade() else {
+            return;
+        };
         if !app.get_is_logged_in() {
             app.set_error_message("Inicia sesión para votar capítulos.".into());
             return;
         }
         let index = chapter_index.max(0) as usize;
-        let Some(chapter) = app.get_detail_chapters().iter().nth(index) else { return; };
-        if !chapter.voting_available { return; }
+        let Some(chapter) = app.get_detail_chapters().iter().nth(index) else {
+            return;
+        };
+        if !chapter.voting_available {
+            return;
+        }
         let story_id = app.get_current_story().id.to_string();
         let part_id = chapter.id.to_string();
         let was_voted = chapter.voted;
@@ -1213,19 +1479,28 @@ fn main() -> Result<(), slint::PlatformError> {
                         let mut chapters = app.get_detail_chapters().iter().collect::<Vec<_>>();
                         if let Some(chapter) = chapters.get_mut(index) {
                             chapter.voted = voted;
-                            chapter.votes = if voted { chapter.votes.saturating_add(1) } else { chapter.votes.saturating_sub(1) };
+                            chapter.votes = if voted {
+                                chapter.votes.saturating_add(1)
+                            } else {
+                                chapter.votes.saturating_sub(1)
+                            };
                         }
-                        app.set_detail_chapters(slint::ModelRc::new(slint::VecModel::from(chapters)));
+                        app.set_detail_chapters(slint::ModelRc::new(slint::VecModel::from(
+                            chapters,
+                        )));
                         app.set_error_message("".into());
                         app.set_is_loading(false);
                     }
                 }
-                Err(error) => if let Some(app) = app_weak.upgrade() {
-                    app.set_error_message(error.into());
-                    app.set_is_loading(false);
-                },
+                Err(error) => {
+                    if let Some(app) = app_weak.upgrade() {
+                        app.set_error_message(error.into());
+                        app.set_is_loading(false);
+                    }
+                }
             }
-        })).unwrap();
+        }))
+        .unwrap();
     });
 
     let app_handle_details_back = app_handle.clone();
@@ -1260,6 +1535,13 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Ok(mut state) = state_prev.lock() {
             if state.current_chapter_index > 0 {
                 state.current_chapter_index -= 1;
+                if !state.opened_story_id.trim().is_empty() {
+                    if let Err(err) =
+                        db::guardar_progreso(&state.opened_story_id, state.current_chapter_index)
+                    {
+                        eprintln!("No se pudo guardar el progreso de lectura: {err}");
+                    }
+                }
                 if let Some(app) = app_handle_prev.upgrade() {
                     actualizar_capitulo_en_ui(&app, &state);
                 }
@@ -1273,8 +1555,45 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Ok(mut state) = state_next.lock() {
             if state.current_chapter_index + 1 < state.opened_chapters.len() {
                 state.current_chapter_index += 1;
+                if !state.opened_story_id.trim().is_empty() {
+                    if let Err(err) =
+                        db::guardar_progreso(&state.opened_story_id, state.current_chapter_index)
+                    {
+                        eprintln!("No se pudo guardar el progreso de lectura: {err}");
+                    }
+                }
                 if let Some(app) = app_handle_next.upgrade() {
                     actualizar_capitulo_en_ui(&app, &state);
+                }
+            }
+        }
+    });
+
+    let app_handle_prefs = app_handle.clone();
+    let state_prefs = Arc::clone(&app_state);
+    app.on_reader_prefs_changed(move |font_size, font_family, theme| {
+        let prefs = lector_web::ReaderPrefs {
+            font_size: font_size.clamp(12, 36) as u32,
+            font_family: font_family.to_string(),
+            theme: theme.to_string(),
+        };
+        lector_web::guardar_preferencias_lector(&prefs);
+        let Some(app) = app_handle_prefs.upgrade() else {
+            return;
+        };
+        app.set_reader_font_size(prefs.font_size as i32);
+        app.set_reader_font_family(prefs.font_family.clone().into());
+        app.set_reader_theme(prefs.theme.clone().into());
+        if let Ok(state) = state_prefs.lock() {
+            if let Some(chapter) = state.opened_chapters.get(state.current_chapter_index) {
+                let html_capitulo =
+                    lector_web::html_capitulo_con_titulo(&chapter.title, &chapter.content);
+                match lector_web::renderizar_capitulo(&html_capitulo, &prefs) {
+                    Ok(image) => app.set_reader_image(image),
+                    Err(err) => {
+                        eprintln!("No se pudo volver a renderizar el capítulo: {err}");
+                        app.set_error_message("No se pudo actualizar la vista del lector.".into());
+                    }
                 }
             }
         }
