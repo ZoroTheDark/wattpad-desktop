@@ -1163,6 +1163,61 @@ pub async fn descargar_imagen_cache(url: &str, clave: &str) -> Option<PathBuf> {
     Some(ruta)
 }
 
+/// Descarga una imagen enlazada en un comentario conservando su formato animado.
+pub async fn descargar_media_comentario_cache(url: &str, clave: &str) -> Option<PathBuf> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return None;
+    }
+    let safe_key: String = clave
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    for extension in ["gif", "png", "jpg", "webp"] {
+        let cached = ruta_cache_imagen(&format!("comment_media_{safe_key}.{extension}"));
+        if cached.is_file() {
+            return Some(cached);
+        }
+    }
+    let http = obtener_http_client();
+    let response = http.get(parsed).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > 20 * 1024 * 1024)
+    {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return None;
+    }
+    let format = image::guess_format(&bytes).ok()?;
+    let extension = match format {
+        image::ImageFormat::Gif => "gif",
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        image::ImageFormat::WebP => "webp",
+        _ => return None,
+    };
+    // Validar que el contenido sea una imagen admitida antes de guardarlo.
+    image::load_from_memory_with_format(&bytes, format).ok()?;
+    let ruta = ruta_cache_imagen(&format!("comment_media_{safe_key}.{extension}"));
+    if let Some(parent) = ruta.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    std::fs::write(&ruta, &bytes).ok()?;
+    Some(ruta)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpubData {
     pub story: DbStory,
@@ -1253,11 +1308,10 @@ pub fn leer_epub_desencriptado(
         .map_err(|e| format!("Error al decodificar contenido del EPUB: {}", e))
 }
 
-/// Descarga metadatos y capítulos de una historia desde Wattpad.
-async fn obtener_historia_y_capitulos_api(
+/// Descarga solo la ficha y el índice de capítulos, sin sus cuerpos.
+async fn obtener_indice_historia_api(
     client: &WattpadClient,
     story_id: &str,
-    pausa_entre_capitulos: bool,
 ) -> Result<(DbStory, Vec<DbChapter>), String> {
     let story_id_num: u64 = story_id
         .trim()
@@ -1293,46 +1347,22 @@ async fn obtener_historia_y_capitulos_api(
     let cover_url = story.cover.unwrap_or_default();
     let parts = story.parts.unwrap_or_default();
 
-    let mut db_chapters = Vec::with_capacity(parts.len());
+    let mut chapters = Vec::with_capacity(parts.len());
     for (idx, part) in parts.into_iter().enumerate() {
         let Some(part_id) = part.id else {
             continue;
         };
-
-        // TODO: Verificar si futuras versiones de wp-mini unifican el acceso en `client.story.get_content()`;
-        // en wp-mini 0.2.0-alpha.3 los métodos disponibles son `get_part_content_json` y `get_part_content_raw`.
-        let raw_text = match client.story.get_part_content_json(part_id).await {
-            Ok(content) => match content.text {
-                Some(text) if !text.trim().is_empty() => text,
-                _ => client
-                    .story
-                    .get_part_content_raw(part_id)
-                    .await
-                    .map_err(|e| format!("Error descargando capítulo {}: {}", part_id, e))?,
-            },
-            Err(_) => client
-                .story
-                .get_part_content_raw(part_id)
-                .await
-                .map_err(|e| format!("Error descargando capítulo {}: {}", part_id, e))?,
-        };
-
         let chapter_title = part
             .title
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| format!("Capítulo {}", idx + 1));
-
-        db_chapters.push(DbChapter {
+        chapters.push(DbChapter {
             id: part_id.to_string(),
             story_id: story_id.to_string(),
             chapter_number: (idx + 1) as i32,
             title: chapter_title,
-            content: raw_text,
+            content: String::new(),
         });
-
-        if pausa_entre_capitulos {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
     }
 
     let db_story = DbStory {
@@ -1342,33 +1372,79 @@ async fn obtener_historia_y_capitulos_api(
         cover_url,
     };
 
-    Ok((db_story, db_chapters))
+    Ok((db_story, chapters))
 }
 
-/// Obtiene una historia y sus capítulos desde la API (o desde datos simulados si es historia demo).
-pub async fn cargar_historia_para_lectura_api(
+/// Obtiene el cuerpo de un solo capítulo desde Wattpad.
+pub async fn obtener_contenido_capitulo_api(
+    client: &WattpadClient,
+    part_id: &str,
+) -> Result<String, String> {
+    let id: u64 = part_id
+        .trim()
+        .parse()
+        .map_err(|_| format!("ID de capítulo inválido: '{part_id}'"))?;
+    match client.story.get_part_content_json(id).await {
+        Ok(content) => match content.text {
+            Some(text) if !text.trim().is_empty() => Ok(text),
+            _ => client
+                .story
+                .get_part_content_raw(id)
+                .await
+                .map_err(|e| format!("Error descargando capítulo {part_id}: {e}")),
+        },
+        Err(_) => client
+            .story
+            .get_part_content_raw(id)
+            .await
+            .map_err(|e| format!("Error descargando capítulo {part_id}: {e}")),
+    }
+}
+
+/// Descarga el cuerpo de todos los capítulos. Se usa para descargas completas explícitas.
+async fn obtener_historia_y_capitulos_api(
     client: &WattpadClient,
     story_id: &str,
-) -> Result<(String, Vec<DbChapter>), String> {
+    pausa_entre_capitulos: bool,
+) -> Result<(DbStory, Vec<DbChapter>), String> {
+    let (story, mut chapters) = obtener_indice_historia_api(client, story_id).await?;
+    for chapter in &mut chapters {
+        chapter.content = obtener_contenido_capitulo_api(client, &chapter.id).await?;
+        if pausa_entre_capitulos {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+    Ok((story, chapters))
+}
+
+/// Obtiene la ficha y el índice de capítulos, dejando que el lector descargue solo su ventana activa.
+pub async fn cargar_indice_historia_para_lectura_api(
+    client: &WattpadClient,
+    story_id: &str,
+) -> Result<(DbStory, Vec<DbChapter>), String> {
     if let Some(demo) = historias_destacadas_simuladas()
         .into_iter()
         .find(|s| s.id == story_id)
     {
-        let chapters = vec![DbChapter {
+        let chapter = DbChapter {
             id: format!("{}-cap-1", demo.id),
-            story_id: demo.id,
+            story_id: demo.id.clone(),
             chapter_number: 1,
             title: "Capítulo 1".to_string(),
             content: format!(
                 "<p><strong>{}</strong> — por <em>{}</em></p><p>Esta es una vista previa generada localmente porque el feed destacado usó datos de prueba sin conexión.</p>",
                 demo.title, demo.author
             ),
-        }];
-        return Ok((demo.title, chapters));
+        };
+        let story = DbStory {
+            id: demo.id,
+            title: demo.title,
+            author: demo.author,
+            cover_url: demo.cover_url,
+        };
+        return Ok((story, vec![chapter]));
     }
-
-    let (story, chapters) = obtener_historia_y_capitulos_api(client, story_id, false).await?;
-    Ok((story.title, chapters))
+    obtener_indice_historia_api(client, story_id).await
 }
 
 /// Descarga la metadata y capítulos de una historia, los guarda encriptados en un archivo EPUB

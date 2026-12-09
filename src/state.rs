@@ -1,6 +1,6 @@
 // src/state.rs
 use crate::api::{LibraryStory, UserProfile};
-use crate::db::DbChapter;
+use crate::db::{DbChapter, DbStory};
 
 /// Estado compartido de la aplicación.
 #[derive(Debug, Clone)]
@@ -16,6 +16,7 @@ pub struct AppState {
     pub library_stories: Vec<LibraryStory>,
     pub opened_story_id: String,
     pub opened_story_title: String,
+    pub opened_story_metadata: Option<DbStory>,
     pub opened_chapters: Vec<DbChapter>,
     pub current_chapter_index: usize,
 }
@@ -40,6 +41,7 @@ impl AppState {
             library_stories: Vec::new(),
             opened_story_id: String::new(),
             opened_story_title: String::new(),
+            opened_story_metadata: None,
             opened_chapters: Vec::new(),
             current_chapter_index: 0,
         }

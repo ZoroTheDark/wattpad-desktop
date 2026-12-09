@@ -6,7 +6,7 @@ import { SearchStoryItem } from "views/search.slint";
 import { LibraryView, LibraryStoryItem } from "views/library.slint";
 import { CreateView } from "views/create.slint";
 import { ProfileView, UserProfileView, ProfileUserItem, ProfileStoryItem, ProfileReadingListItem } from "views/profile.slint";
-import { ReaderView, ReaderCommentItem } from "views/reader.slint";
+import { ReaderView, ReaderCommentItem, ReaderContentBlock } from "views/reader.slint";
 import { StoryDetailsView, ChapterData, StoryDetailsData } from "views/story_details.slint";
 import { Palette } from "palette.slint";
 import { NotificationsView } from "views/notifications.slint";
@@ -117,10 +117,11 @@ export component AppWindow inherits Window {
     in-out property <int> reader-chapter-index: 0;
     in-out property <int> reader-total-chapters: 0;
     in-out property <string> reader-chapter-id: "";
-    in-out property <image> reader-image;
-    in-out property <int> reader-scroll-reset-token: 0;
+    in-out property <[ReaderContentBlock]> reader-content-blocks: [];
     in-out property <int> reader-font-size: 16;
     in-out property <string> reader-font-family: "sans-serif";
+    in-out property <[string]> reader-font-families: [];
+    in-out property <string> reader-default-alignment: "left";
     in-out property <string> reader-theme: "theme-light";
     in-out property <[ReaderCommentItem]> reader-comments: [];
     in-out property <bool> reader-comments-loading: false;
@@ -167,7 +168,9 @@ export component AppWindow inherits Window {
     callback user-profile-back-requested();
     callback user-profile-story-requested(string);
     callback reader-comments-requested(string);
-    callback reader-prefs-changed(int, string, string);
+    callback reader-prefs-changed(int, string, string, string);
+    callback open-video-requested(string);
+    callback copy-video-requested(string);
     callback add-to-library-requested(string);
 
     changed is-dark-mode => {
@@ -514,10 +517,11 @@ export component AppWindow inherits Window {
         current-chapter-index: root.reader-chapter-index;
         total-chapters: root.reader-total-chapters;
         chapter-id: root.reader-chapter-id;
-        chapter-image: root.reader-image;
-        scroll-reset-token: root.reader-scroll-reset-token;
+        content-blocks: root.reader-content-blocks;
         font-size: root.reader-font-size;
         font-family: root.reader-font-family;
+        font-families: root.reader-font-families;
+        default-alignment: root.reader-default-alignment;
         theme: root.reader-theme;
         comments: root.reader-comments;
         comments-loading: root.reader-comments-loading;
@@ -532,13 +536,16 @@ export component AppWindow inherits Window {
         next-chapter-requested => {
             root.next-chapter-requested();
         }
-        reader-prefs-changed(size, family, theme) => {
+        reader-prefs-changed(size, family, theme, alignment) => {
             root.reader-font-size = size;
             root.reader-font-family = family;
             root.reader-theme = theme;
-            root.reader-prefs-changed(size, family, theme);
+            root.reader-default-alignment = alignment;
+            root.reader-prefs-changed(size, family, theme, alignment);
         }
         comments-requested(part-id) => { root.reader-comments-requested(part-id); }
         author-clicked(username) => { root.user-profile-requested(username); }
+        open-video-requested(url) => { root.open-video-requested(url); }
+        copy-video-requested(url) => { root.copy-video-requested(url); }
     }
 }

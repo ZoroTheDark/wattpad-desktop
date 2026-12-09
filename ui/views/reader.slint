@@ -1,22 +1,56 @@
 // ui/views/reader.slint
 import { Palette } from "../palette.slint";
-import { Button, ListView, ScrollView } from "std-widgets.slint";
+import { Button, ComboBox, ListView } from "std-widgets.slint";
+
+export struct ReaderCommentMedia {
+    frames: [image],
+    frame-delays: [int],
+}
 
 export struct ReaderCommentItem {
     username: string,
     full_name: string,
     avatar: image,
     text: string,
+    media: [ReaderCommentMedia],
     date: string,
     depth: int,
 }
 
-component ReaderScrollView inherits ScrollView {
-    in property <int> reset-token: 0;
-    changed reset-token => {
-        self.content-x = 0px;
-        self.content-y = 0px;
+component CommentMediaView inherits Rectangle {
+    in property <ReaderCommentMedia> media;
+    property <int> frame-index: 0;
+
+    if root.media.frames.length > 0 : Image {
+        width: 100%;
+        height: 100%;
+        source: root.media.frames[root.frame-index];
+        image-fit: contain;
     }
+    Timer {
+        interval: root.media.frame-delays.length > root.frame-index
+            ? root.media.frame-delays[root.frame-index] * 1ms
+            : 100ms;
+        running: root.media.frames.length > 1;
+        triggered => {
+            root.frame-index = Math.mod(root.frame-index + 1, root.media.frames.length);
+        }
+    }
+}
+
+export struct ReaderInlineRun {
+    text: string,
+    bold: bool,
+    italic: bool,
+}
+
+export struct ReaderContentBlock {
+    kind: int,
+    text: string,
+    image: image,
+    url: string,
+    alignment: int,
+    runs: [ReaderInlineRun],
 }
 
 export component ReaderView inherits Rectangle {
@@ -27,10 +61,11 @@ export component ReaderView inherits Rectangle {
     in property <int> current-chapter-index: 0;
     in property <int> total-chapters: 0;
     in property <string> chapter-id: "";
-    in property <image> chapter-image;
-    in property <int> scroll-reset-token: 0;
+    in property <[ReaderContentBlock]> content-blocks: [];
     in property <int> font-size: 16;
     in property <string> font-family: "sans-serif";
+    in property <[string]> font-families: [];
+    in property <string> default-alignment: "left";
     in property <string> theme: "theme-light";
     in property <[ReaderCommentItem]> comments: [];
     in property <bool> comments-loading: false;
@@ -42,7 +77,9 @@ export component ReaderView inherits Rectangle {
     callback next-chapter-requested();
     callback comments-requested(string);
     callback author-clicked(string);
-    callback reader-prefs-changed(int, string, string);
+    callback reader-prefs-changed(int, string, string, string);
+    callback open-video-requested(string);
+    callback copy-video-requested(string);
 
 
     VerticalLayout {
@@ -106,30 +143,96 @@ export component ReaderView inherits Rectangle {
                     padding-right: 10px;
                     spacing: 8px;
                     Text { text: "Tamaño " + root.font-size; color: Palette.text-color; vertical-alignment: center; }
-                    Button { text: "A−"; clicked => { root.reader-prefs-changed(root.font-size - 1, root.font-family, root.theme); } }
-                    Button { text: "A+"; clicked => { root.reader-prefs-changed(root.font-size + 1, root.font-family, root.theme); } }
-                    Button { text: "Fuente: " + root.font-family; clicked => {
-                        root.reader-prefs-changed(root.font-size, root.font-family == "sans-serif" ? "serif" : (root.font-family == "serif" ? "monospace" : "sans-serif"), root.theme);
-                    } }
+                    Button { text: "A−"; clicked => { root.reader-prefs-changed(root.font-size - 1, root.font-family, root.theme, root.default-alignment); } }
+                    Button { text: "A+"; clicked => { root.reader-prefs-changed(root.font-size + 1, root.font-family, root.theme, root.default-alignment); } }
+                    Text { text: "Fuente"; color: Palette.text-color; vertical-alignment: center; }
+                    ComboBox {
+                        width: 190px;
+                        model: root.font-families;
+                        current-value: root.font-family;
+                        selected(family) => { root.reader-prefs-changed(root.font-size, family, root.theme, root.default-alignment); }
+                    }
+                    Text { text: "Alinear"; color: Palette.text-color; vertical-alignment: center; }
+                    ComboBox {
+                        width: 135px;
+                        model: ["Izquierda", "Justificado"];
+                        current-index: root.default-alignment == "justify" ? 1 : 0;
+                        selected(value) => { root.reader-prefs-changed(root.font-size, root.font-family, root.theme, value == "Justificado" ? "justify" : "left"); }
+                    }
                     Button { text: "Tema: " + root.theme; clicked => {
-                        root.reader-prefs-changed(root.font-size, root.font-family, root.theme == "theme-light" ? "theme-sepia" : (root.theme == "theme-sepia" ? "theme-dark" : "theme-light"));
+                        root.reader-prefs-changed(root.font-size, root.font-family, root.theme == "theme-light" ? "theme-sepia" : (root.theme == "theme-sepia" ? "theme-dark" : "theme-light"), root.default-alignment);
                     } }
                 }
             }
             Rectangle {
                 vertical-stretch: 1;
                 background: root.theme == "theme-dark" ? #121212 : (root.theme == "theme-sepia" ? #f4ecd8 : #ffffff);
-                ReaderScrollView {
-                    width: 100%;
+                ListView {
+                    x: (parent.width - self.width) / 2;
+                    width: parent.width < 640px ? parent.width - 40px : (parent.width < 1200px ? parent.width * 0.72 : 864px);
                     height: 100%;
-                    content-width: root.chapter-image.width * 1px;
-                    content-height: root.chapter-image.height * 1px;
-                    reset-token: root.scroll-reset-token;
-                    Image {
-                        source: root.chapter-image;
-                        width: root.chapter-image.width * 1px;
-                        height: root.chapter-image.height * 1px;
-                        image-fit: fill;
+                    for block in root.content-blocks : Rectangle {
+                        width: parent.width;
+                        height: block.kind == 1 ? 360px : (block.kind == 3 ? 286px : content.preferred-height + root.font-size * 2px);
+                        background: #00000000;
+                        if block.kind == 1 || block.kind == 3 : Image {
+                            x: 28px; y: 8px;
+                            width: parent.width - 56px;
+                            height: block.kind == 3 ? 220px : 340px;
+                            source: block.image;
+                            image-fit: contain;
+                        }
+                        if block.kind == 3 : Rectangle {
+                            x: 28px; y: 8px;
+                            width: parent.width - 56px; height: 220px;
+                            background: #00000000;
+                            TouchArea {
+                                width: parent.width; height: parent.height;
+                                clicked => { root.open-video-requested(block.url); }
+                                Rectangle {
+                                    x: (parent.width - 64px) / 2; y: (parent.height - 46px) / 2;
+                                    width: 64px; height: 46px; border-radius: 10px;
+                                    background: #d9232e;
+                                    Text { text: "▶"; color: #ffffff; font-size: 24px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                                }
+                            }
+                        }
+                        if block.kind == 3 : Text {
+                            x: 28px; y: 228px;
+                            width: parent.width - 56px;
+                            text: "Video de YouTube";
+                            color: root.theme == "theme-dark" ? #e0e0e0 : #303030;
+                            font-size: 12px;
+                        }
+                        if block.kind == 3 : HorizontalLayout {
+                            x: 28px; y: 250px;
+                            width: parent.width - 56px;
+                            height: 32px;
+                            spacing: 8px;
+                            Button {
+                                text: "Abrir en navegador";
+                                clicked => { root.open-video-requested(block.url); }
+                            }
+                            Button {
+                                text: "Copiar enlace";
+                                clicked => { root.copy-video-requested(block.url); }
+                            }
+                        }
+                        content := FlexboxLayout {
+                            x: 28px; y: 6px;
+                            width: parent.width - 56px;
+                            spacing-horizontal: 0px;
+                            alignment: block.alignment == 1 ? center : (block.alignment == 2 ? end : (block.alignment == 0 || (block.alignment == -1 && root.default-alignment == "justify") ? space-between : start));
+                            opacity: block.kind == 1 || block.kind == 3 ? 0 : 1;
+                            for run in block.runs : Text {
+                                text: run.text;
+                                color: root.theme == "theme-dark" ? #e0e0e0 : (root.theme == "theme-sepia" ? #5b4636 : #000000);
+                                font-size: (block.kind == 2 ? root.font-size * 1.3 : root.font-size) * 1px;
+                                font-family: root.font-family;
+                                font-weight: run.bold || block.kind == 2 ? 700 : 400;
+                                font-italic: run.italic;
+                            }
+                        }
                     }
                 }
             }
@@ -146,7 +249,7 @@ export component ReaderView inherits Rectangle {
             if !root.comments-loading && root.comments-error == "" : ListView {
                 vertical-stretch: 1;
                 for comment in root.comments : Rectangle {
-                    height: 112px;
+                    height: 112px + comment.media.length * 172px;
                     border-radius: 8px;
                     background: Palette.card-bg;
                     HorizontalLayout {
@@ -169,38 +272,54 @@ export component ReaderView inherits Rectangle {
                                 Text { text: comment.date; color: Palette.text-color; font-size: 10px; vertical-alignment: center; }
                             }
                             Text { text: comment.text; color: Palette.text-color; font-size: 12px; wrap: word-wrap; vertical-stretch: 1; }
+                            for media in comment.media : CommentMediaView {
+                                horizontal-stretch: 1;
+                                height: 160px;
+                                media: media;
+                            }
                         }
                     }
                 }
             }
         }
 
-        if root.total-chapters > 1 : Rectangle {
-            height: 54px;
-            background: Palette.card-bg;
-            border-width: 1px;
-            border-color: Palette.border-color;
+    }
 
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 12px;
-                alignment: space-between;
+    // La navegación flota sobre el capítulo y solo ocupa espacio al acercarse
+    // al borde inferior. Así no reduce el área disponible para leer.
+    if root.total-chapters > 1 : Rectangle {
+        x: 0px;
+        y: parent.height - 58px;
+        width: parent.width;
+        height: 58px;
+        background: #00000000;
 
-                Button {
-                    text: "Anterior";
-                    enabled: root.current-chapter-index > 0;
-                    clicked => {
-                        root.prev-chapter-requested();
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            property <bool> hovered: self.has-hover;
+
+            Rectangle {
+                y: parent.hovered ? 0px : 58px;
+                width: parent.width;
+                height: 58px;
+                background: Palette.card-bg;
+                opacity: parent.hovered ? 0.96 : 0;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    alignment: space-between;
+                    Button {
+                        text: "Anterior";
+                        enabled: root.current-chapter-index > 0;
+                        clicked => { root.prev-chapter-requested(); }
                     }
-                }
-
-                Button {
-                    text: "Siguiente";
-                    primary: true;
-                    enabled: root.current-chapter-index + 1 < root.total-chapters;
-                    clicked => {
-                        root.next-chapter-requested();
+                    Button {
+                        text: "Siguiente";
+                        primary: true;
+                        enabled: root.current-chapter-index + 1 < root.total-chapters;
+                        clicked => { root.next-chapter-requested(); }
                     }
                 }
             }

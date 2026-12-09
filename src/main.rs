@@ -11,10 +11,105 @@ mod state;
 use async_compat::Compat;
 use slint::{ComponentHandle, Model};
 use state::AppState;
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use wp_mini::WattpadClient;
 
 slint::include_modules!();
+
+thread_local! {
+    static SYSTEM_CLIPBOARD: RefCell<Option<arboard::Clipboard>> = const { RefCell::new(None) };
+}
+
+fn copiar_enlace_video(url: &str) -> Result<(), String> {
+    SYSTEM_CLIPBOARD.with(|clipboard| {
+        let mut clipboard = clipboard.borrow_mut();
+        if clipboard.is_none() {
+            *clipboard = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
+        }
+        clipboard
+            .as_mut()
+            .expect("portapapeles inicializado")
+            .set_text(url.to_string())
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn extraer_enlaces_imagen(texto: &str) -> Vec<String> {
+    let mut enlaces = Vec::new();
+    for palabra in texto.split_whitespace() {
+        let candidato = palabra.trim_matches(|c: char| "<>()[]{}\"'.,;!?".contains(c));
+        let Ok(url) = reqwest::Url::parse(candidato) else {
+            continue;
+        };
+        if url.scheme() != "https" || url.host_str().is_none() {
+            continue;
+        }
+        let es_imagen = url
+            .path_segments()
+            .and_then(|mut segmentos| segmentos.next_back())
+            .is_some_and(|nombre| {
+                let nombre = nombre.to_ascii_lowercase();
+                [".gif", ".png", ".jpg", ".jpeg", ".webp"]
+                    .iter()
+                    .any(|extension| nombre.ends_with(extension))
+            });
+        if es_imagen && !enlaces.contains(&candidato.to_string()) {
+            enlaces.push(candidato.to_string());
+            if enlaces.len() == 4 {
+                break;
+            }
+        }
+    }
+    enlaces
+}
+
+fn cargar_media_comentario(path: &std::path::Path) -> Option<ReaderCommentMedia> {
+    if path.extension().and_then(|ext| ext.to_str()) == Some("gif") {
+        use image::AnimationDecoder;
+        let bytes = std::fs::read(path).ok()?;
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+        let mut frames = Vec::new();
+        let mut delays = Vec::new();
+        let mut total_pixels = 0_u64;
+        for frame in decoder.into_frames().take(100) {
+            let frame = frame.ok()?;
+            let (numerator, denominator) = frame.delay().numer_denom_ms();
+            let pixels = frame.into_buffer();
+            let (width, height) = pixels.dimensions();
+            let frame_pixels = u64::from(width) * u64::from(height);
+            total_pixels = total_pixels.saturating_add(frame_pixels);
+            if width == 0 || height == 0 || frame_pixels > 4_000_000 || total_pixels > 16_000_000 {
+                break;
+            }
+            let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                pixels.as_raw(),
+                width,
+                height,
+            );
+            frames.push(slint::Image::from_rgba8(buffer));
+            let delay = if denominator == 0 {
+                100
+            } else {
+                ((numerator as f64 / denominator as f64).round() as u32).clamp(20, 1_000)
+            };
+            delays.push(delay as i32);
+        }
+        if frames.is_empty() {
+            return None;
+        }
+        return Some(ReaderCommentMedia {
+            frames: slint::ModelRc::new(slint::VecModel::from(frames)),
+            frame_delays: slint::ModelRc::new(slint::VecModel::from(delays)),
+        });
+    }
+
+    let image = slint::Image::load_from_path(path).ok()?;
+    Some(ReaderCommentMedia {
+        frames: slint::ModelRc::new(slint::VecModel::from(vec![image])),
+        frame_delays: slint::ModelRc::new(slint::VecModel::from(vec![100_i32])),
+    })
+}
 
 fn actualizar_capitulo_en_ui(app: &AppWindow, state: &AppState) {
     let total = state.opened_chapters.len();
@@ -33,21 +128,165 @@ fn actualizar_capitulo_en_ui(app: &AppWindow, state: &AppState) {
         let reader_prefs = lector_web::cargar_preferencias_lector(is_dark_mode);
         app.set_reader_font_size(reader_prefs.font_size as i32);
         app.set_reader_font_family(reader_prefs.font_family.clone().into());
+        app.set_reader_default_alignment(reader_prefs.alignment.clone().into());
         app.set_reader_theme(reader_prefs.theme.clone().into());
-        let html_capitulo = lector_web::html_capitulo_con_titulo(&chapter.title, &chapter.content);
-        match lector_web::renderizar_capitulo(&html_capitulo, &reader_prefs) {
-            Ok(image) => app.set_reader_image(image),
-            Err(err) => {
-                eprintln!("No se pudo renderizar el capítulo: {err}");
-                app.set_reader_image(slint::Image::default());
-                app.set_error_message("No se pudo renderizar este capítulo.".into());
+        let html = lector_web::html_capitulo_con_titulo(&chapter.title, &chapter.content);
+        let parsed = lector_web::bloques_capitulo(&html);
+        let blocks = parsed
+            .iter()
+            .map(|b| ReaderContentBlock {
+                kind: b.kind,
+                text: b.text.clone().into(),
+                image: slint::Image::default(),
+                url: b.link_url.clone().into(),
+                alignment: b.alignment,
+                runs: slint::ModelRc::new(slint::VecModel::from(
+                    b.runs
+                        .iter()
+                        .map(|run| ReaderInlineRun {
+                            text: run.text.clone().into(),
+                            bold: run.bold,
+                            italic: run.italic,
+                        })
+                        .collect::<Vec<_>>(),
+                )),
+            })
+            .collect::<Vec<_>>();
+        app.set_reader_content_blocks(slint::ModelRc::new(slint::VecModel::from(blocks)));
+        let app_weak = app.as_weak();
+        let chapter_id = chapter.id.clone();
+        slint::spawn_local(Compat::new(async move {
+            let mut blocks = Vec::with_capacity(parsed.len());
+            for item in parsed {
+                let mut kind = item.kind;
+                let mut text = item.text;
+                let image = if kind == 1 || kind == 3 {
+                    let key = format!("chapter_{}_{}", chapter_id, blocks.len());
+                    let image = api::descargar_imagen_cache(&item.image_url, &key)
+                        .await
+                        .and_then(|path| slint::Image::load_from_path(&path).ok())
+                        .unwrap_or_default();
+                    if image.size().width == 0 || image.size().height == 0 {
+                        if item.kind == 1 {
+                            kind = 0;
+                            if text.is_empty() {
+                                text = "[No se pudo cargar la imagen]".to_string();
+                            }
+                        }
+                    }
+                    image
+                } else {
+                    slint::Image::default()
+                };
+                let runs = if kind == 0 && item.kind != 0 {
+                    slint::ModelRc::new(slint::VecModel::from(vec![ReaderInlineRun {
+                        text: text.clone().into(),
+                        bold: false,
+                        italic: false,
+                    }]))
+                } else {
+                    slint::ModelRc::new(slint::VecModel::from(
+                        item.runs
+                            .iter()
+                            .map(|run| ReaderInlineRun {
+                                text: run.text.clone().into(),
+                                bold: run.bold,
+                                italic: run.italic,
+                            })
+                            .collect::<Vec<_>>(),
+                    ))
+                };
+                blocks.push(ReaderContentBlock {
+                    kind,
+                    text: text.into(),
+                    image,
+                    url: item.link_url.into(),
+                    alignment: item.alignment,
+                    runs,
+                });
+            }
+            if let Some(app) = app_weak.upgrade() {
+                if app.get_reader_chapter_id().to_string() == chapter_id {
+                    app.set_reader_content_blocks(slint::ModelRc::new(slint::VecModel::from(
+                        blocks,
+                    )));
+                }
+            }
+        }))
+        .ok();
+        app.set_is_reading(true);
+    }
+}
+
+fn preparar_ventana_capitulos(
+    app_weak: slint::Weak<AppWindow>,
+    state_arc: Arc<Mutex<AppState>>,
+    wp: Arc<WattpadClient>,
+    story_id: String,
+    center_index: usize,
+) {
+    let _ = slint::spawn_local(Compat::new(async move {
+        let (metadata, mut chapters) = match state_arc.lock() {
+            Ok(state) if state.opened_story_id == story_id => (
+                state.opened_story_metadata.clone(),
+                state.opened_chapters.clone(),
+            ),
+            _ => return,
+        };
+        let Some(metadata) = metadata else { return };
+        let current_was_missing = chapters
+            .get(center_index)
+            .is_some_and(|chapter| chapter.content.is_empty());
+        let start = center_index.saturating_sub(1);
+        let end = (center_index + 1).min(chapters.len().saturating_sub(1));
+        for index in start..=end {
+            if chapters[index].content.is_empty() {
+                match api::obtener_contenido_capitulo_api(&wp, &chapters[index].id).await {
+                    Ok(content) => chapters[index].content = content,
+                    Err(err) => eprintln!(
+                        "No se pudo precargar capítulo {}: {err}",
+                        chapters[index].id
+                    ),
+                }
             }
         }
-        // Al cambiar de capítulo, reinicia el ScrollView al inicio del contenido.
-        app.set_reader_scroll_reset_token(app.get_reader_scroll_reset_token().wrapping_add(1));
-        app.set_is_reading(true);
-        app.set_is_loading(false);
-    }
+        let mut persistence = None;
+        if let Ok(mut state) = state_arc.lock() {
+            if state.opened_story_id != story_id || state.opened_story_metadata.is_none() {
+                return;
+            }
+            let current = state.current_chapter_index;
+            let active_start = current.saturating_sub(1);
+            let active_end = (current + 1).min(state.opened_chapters.len().saturating_sub(1));
+            for index in 0..state.opened_chapters.len() {
+                if index >= start && index <= end && !chapters[index].content.is_empty() {
+                    state.opened_chapters[index].content = chapters[index].content.clone();
+                }
+                if index < active_start || index > active_end {
+                    state.opened_chapters[index].content.clear();
+                }
+            }
+            let should_update = current_was_missing
+                && current == center_index
+                && state
+                    .opened_chapters
+                    .get(current)
+                    .is_some_and(|ch| !ch.content.is_empty());
+            persistence = Some((metadata, state.opened_chapters.clone()));
+            if should_update {
+                if let Some(app) = app_weak.upgrade() {
+                    actualizar_capitulo_en_ui(&app, &state);
+                }
+            }
+        }
+        if let Some((metadata, chapters)) = persistence {
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut conn = db::inicializar_db()?;
+                db::guardar_ventana_capitulos(&mut conn, &metadata, &chapters)
+            })
+            .await;
+        }
+    }));
 }
 
 async fn construir_items_biblioteca(historias: &[api::LibraryStory]) -> Vec<LibraryStoryItem> {
@@ -486,13 +725,7 @@ fn abrir_historia_para_lectura(
                 let epub = api::leer_epub_desencriptado(&id_local, &username, &password)?;
                 Ok(Some((epub.story.title, epub.chapters)))
             } else {
-                let conn = db::inicializar_db()?;
-                let chapters = db::cargar_capitulos_historia(&conn, &id_local)?;
-                if chapters.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some((story_title, chapters)))
-                }
+                Ok(None)
             }
         })
         .await
@@ -500,16 +733,69 @@ fn abrir_historia_para_lectura(
         .and_then(|res| res);
 
         let final_result = match local_result {
-            Ok(Some(data)) => Ok(data),
-            Ok(None) => match wp_opt {
-                Some(wp) => api::cargar_historia_para_lectura_api(&wp, &story_id).await,
-                None => Ok((String::new(), Vec::new())),
+            Ok(Some(data)) => Ok((None, data.0, data.1)),
+            Ok(None) => match wp_opt.clone() {
+                Some(wp) => {
+                    match api::cargar_indice_historia_para_lectura_api(&wp, &story_id).await {
+                        Ok((metadata, mut chapters)) => {
+                            let cached = tokio::task::spawn_blocking({
+                                let id = story_id.clone();
+                                move || {
+                                    let conn = db::inicializar_db()?;
+                                    db::cargar_capitulos_historia(&conn, &id)
+                                }
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r)
+                            .unwrap_or_default();
+                            for chapter in &mut chapters {
+                                if let Some(old) = cached.iter().find(|old| old.id == chapter.id) {
+                                    chapter.content = old.content.clone();
+                                }
+                            }
+                            let progress_id = story_id.clone();
+                            let saved = tokio::task::spawn_blocking(move || {
+                                db::obtener_progreso(&progress_id)
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or(0);
+                            let idx = selected_chapter_id
+                                .as_ref()
+                                .and_then(|id| chapters.iter().position(|ch| &ch.id == id))
+                                .or(selected_chapter)
+                                .unwrap_or(saved)
+                                .min(chapters.len().saturating_sub(1));
+                            if chapters.is_empty() {
+                                Err("Esta historia aún no tiene capítulos disponibles.".into())
+                            } else {
+                                let content_result = if chapters[idx].content.is_empty() {
+                                    api::obtener_contenido_capitulo_api(&wp, &chapters[idx].id)
+                                        .await
+                                } else {
+                                    Ok(chapters[idx].content.clone())
+                                };
+                                match content_result {
+                                    Ok(content) => {
+                                        chapters[idx].content = content;
+                                        Ok((Some(metadata), story_title, chapters))
+                                    }
+                                    Err(err) => Err(err),
+                                }
+                            }
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                None => Err("Se necesita conexión para cargar este capítulo.".into()),
             },
             Err(err) => Err(err),
         };
 
         match final_result {
-            Ok((resolved_title, chapters)) if !chapters.is_empty() => {
+            Ok((metadata, resolved_title, chapters)) if !chapters.is_empty() => {
                 let id_progreso = story_id.clone();
                 let saved_index =
                     tokio::task::spawn_blocking(move || db::obtener_progreso(&id_progreso))
@@ -530,13 +816,22 @@ fn abrir_historia_para_lectura(
                 if let Ok(mut state) = state_arc.lock() {
                     state.opened_story_id = story_id.clone();
                     state.opened_story_title = resolved_title;
+                    state.opened_story_metadata = metadata;
                     state.opened_chapters = chapters;
                     state.current_chapter_index = initial_index;
 
                     if let Some(app) = app_weak.upgrade() {
                         actualizar_capitulo_en_ui(&app, &state);
-                        app.set_is_loading(false);
                     }
+                }
+                if let Some(wp) = wp_opt {
+                    preparar_ventana_capitulos(
+                        app_weak.clone(),
+                        Arc::clone(&state_arc),
+                        wp,
+                        story_id.clone(),
+                        initial_index,
+                    );
                 }
             }
             Ok(_) => {
@@ -727,6 +1022,22 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let app = AppWindow::new()?;
+    let font_families = lector_web::familias_tipograficas_instaladas()
+        .into_iter()
+        .map(Into::into)
+        .collect::<Vec<slint::SharedString>>();
+    app.set_reader_font_families(slint::ModelRc::new(slint::VecModel::from(font_families)));
+    app.on_open_video_requested(|url| {
+        let url = url.to_string();
+        if let Err(error) = webbrowser::open(&url) {
+            eprintln!("No se pudo abrir el video de YouTube: {error}");
+        }
+    });
+    app.on_copy_video_requested(|url| {
+        if let Err(error) = copiar_enlace_video(url.as_str()) {
+            eprintln!("No se pudo copiar el enlace de YouTube: {error}");
+        }
+    });
     let tokio_rt =
         tokio::runtime::Runtime::new().expect("No se pudo inicializar el runtime de Tokio");
     let _tokio_guard = tokio_rt.enter();
@@ -890,7 +1201,7 @@ fn main() -> Result<(), slint::PlatformError> {
             match api::obtener_comentarios_capitulo(&part_id).await {
                 Ok(comments) => {
                     let mut items = Vec::with_capacity(comments.len());
-                    for comment in comments {
+                    for (comment_index, comment) in comments.into_iter().enumerate() {
                         let avatar = api::descargar_imagen_cache(
                             &comment.avatar_url,
                             &format!("comment_avatar_{}", comment.username),
@@ -905,11 +1216,28 @@ fn main() -> Result<(), slint::PlatformError> {
                                 .ok()
                         })
                         .unwrap_or_default();
+                        let mut media = Vec::new();
+                        for (media_index, url) in extraer_enlaces_imagen(&comment.text)
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if let Some(path) = api::descargar_media_comentario_cache(
+                                &url,
+                                &format!("{}_{}_{}", part_id, comment_index, media_index),
+                            )
+                            .await
+                            {
+                                if let Some(animated_media) = cargar_media_comentario(&path) {
+                                    media.push(animated_media);
+                                }
+                            }
+                        }
                         items.push(ReaderCommentItem {
                             username: comment.username.into(),
                             full_name: comment.full_name.into(),
                             avatar,
                             text: comment.text.into(),
+                            media: slint::ModelRc::new(slint::VecModel::from(media)),
                             date: comment.date.into(),
                             depth: comment.depth as i32,
                         });
@@ -1531,6 +1859,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let app_handle_prev = app_handle.clone();
     let state_prev = Arc::clone(&app_state);
+    let wp_prev = Arc::clone(&wp_client);
     app.on_prev_chapter_requested(move || {
         if let Ok(mut state) = state_prev.lock() {
             if state.current_chapter_index > 0 {
@@ -1542,8 +1871,20 @@ fn main() -> Result<(), slint::PlatformError> {
                         eprintln!("No se pudo guardar el progreso de lectura: {err}");
                     }
                 }
+                let rotate = state.opened_story_metadata.is_some();
+                let story_id = state.opened_story_id.clone();
+                let index = state.current_chapter_index;
                 if let Some(app) = app_handle_prev.upgrade() {
                     actualizar_capitulo_en_ui(&app, &state);
+                }
+                if rotate {
+                    preparar_ventana_capitulos(
+                        app_handle_prev.clone(),
+                        Arc::clone(&state_prev),
+                        Arc::clone(&wp_prev),
+                        story_id,
+                        index,
+                    );
                 }
             }
         }
@@ -1551,6 +1892,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let app_handle_next = app_handle.clone();
     let state_next = Arc::clone(&app_state);
+    let wp_next = Arc::clone(&wp_client);
     app.on_next_chapter_requested(move || {
         if let Ok(mut state) = state_next.lock() {
             if state.current_chapter_index + 1 < state.opened_chapters.len() {
@@ -1562,20 +1904,32 @@ fn main() -> Result<(), slint::PlatformError> {
                         eprintln!("No se pudo guardar el progreso de lectura: {err}");
                     }
                 }
+                let rotate = state.opened_story_metadata.is_some();
+                let story_id = state.opened_story_id.clone();
+                let index = state.current_chapter_index;
                 if let Some(app) = app_handle_next.upgrade() {
                     actualizar_capitulo_en_ui(&app, &state);
+                }
+                if rotate {
+                    preparar_ventana_capitulos(
+                        app_handle_next.clone(),
+                        Arc::clone(&state_next),
+                        Arc::clone(&wp_next),
+                        story_id,
+                        index,
+                    );
                 }
             }
         }
     });
 
     let app_handle_prefs = app_handle.clone();
-    let state_prefs = Arc::clone(&app_state);
-    app.on_reader_prefs_changed(move |font_size, font_family, theme| {
+    app.on_reader_prefs_changed(move |font_size, font_family, theme, alignment| {
         let prefs = lector_web::ReaderPrefs {
             font_size: font_size.clamp(12, 36) as u32,
             font_family: font_family.to_string(),
             theme: theme.to_string(),
+            alignment: alignment.to_string(),
         };
         lector_web::guardar_preferencias_lector(&prefs);
         let Some(app) = app_handle_prefs.upgrade() else {
@@ -1584,19 +1938,7 @@ fn main() -> Result<(), slint::PlatformError> {
         app.set_reader_font_size(prefs.font_size as i32);
         app.set_reader_font_family(prefs.font_family.clone().into());
         app.set_reader_theme(prefs.theme.clone().into());
-        if let Ok(state) = state_prefs.lock() {
-            if let Some(chapter) = state.opened_chapters.get(state.current_chapter_index) {
-                let html_capitulo =
-                    lector_web::html_capitulo_con_titulo(&chapter.title, &chapter.content);
-                match lector_web::renderizar_capitulo(&html_capitulo, &prefs) {
-                    Ok(image) => app.set_reader_image(image),
-                    Err(err) => {
-                        eprintln!("No se pudo volver a renderizar el capítulo: {err}");
-                        app.set_error_message("No se pudo actualizar la vista del lector.".into());
-                    }
-                }
-            }
-        }
+        app.set_reader_default_alignment(prefs.alignment.clone().into());
     });
 
     // --- Notificaciones en segundo plano ---

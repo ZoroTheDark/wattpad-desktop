@@ -166,6 +166,51 @@ pub fn guardar_historia_con_capitulos(
         .map_err(|e| format!("Error al confirmar transacción SQLite: {}", e))
 }
 
+/// Reemplaza el caché rotativo de una historia por los capítulos actualmente disponibles.
+pub fn guardar_ventana_capitulos(
+    conn: &mut Connection,
+    story: &DbStory,
+    chapters: &[DbChapter],
+) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("Error al iniciar transacción SQLite: {e}"))?;
+    tx.execute(
+        "INSERT INTO stories (id, title, author, cover_url) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET title=excluded.title, author=excluded.author, cover_url=excluded.cover_url",
+        params![story.id, story.title, story.author, story.cover_url],
+    )
+    .map_err(|e| format!("Error al guardar metadatos de historia: {e}"))?;
+    tx.execute(
+        "DELETE FROM chapters WHERE story_id = ?1",
+        params![story.id],
+    )
+    .map_err(|e| format!("Error al reemplazar ventana de capítulos: {e}"))?;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO chapters (id, story_id, chapter_number, title, content)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(|e| format!("Error al preparar la ventana de capítulos: {e}"))?;
+        for chapter in chapters
+            .iter()
+            .filter(|chapter| !chapter.content.is_empty())
+        {
+            stmt.execute(params![
+                chapter.id,
+                chapter.story_id,
+                chapter.chapter_number,
+                chapter.title,
+                chapter.content
+            ])
+            .map_err(|e| format!("Error al guardar capítulo '{}': {e}", chapter.title))?;
+        }
+    }
+    tx.commit()
+        .map_err(|e| format!("Error al confirmar ventana de capítulos: {e}"))
+}
+
 /// Guarda o actualiza solo los metadatos de la historia en SQLite (sin capítulos en texto plano).
 pub fn guardar_historia_metadata(conn: &mut Connection, story: &DbStory) -> Result<(), String> {
     let tx = conn
